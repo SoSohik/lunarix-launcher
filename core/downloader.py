@@ -46,6 +46,38 @@ def get_sha1(filepath):
             h.update(chunk)
     return h.hexdigest().lower()
 
+def _get_release_via_web_fallback():
+    """Fallback без GitHub API (немає rate limit 60 req/h): отримує тег і ассети через github.com."""
+    import re
+    owner, repo = "SoSohik", "lunarix-client"
+    try:
+        req = urllib.request.Request(
+            f"https://github.com/{owner}/{repo}/releases/latest",
+            headers={"User-Agent": "LunarixLauncher/1.0"}
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            final_url = resp.geturl()
+        tag = final_url.rstrip("/").split("/")[-1]
+        if not tag or tag == "latest":
+            return None
+        exp_url = f"https://github.com/{owner}/{repo}/releases/expanded_assets/{tag}"
+        req2 = urllib.request.Request(exp_url, headers={"User-Agent": "LunarixLauncher/1.0"})
+        with urllib.request.urlopen(req2, timeout=10) as resp2:
+            html = resp2.read().decode("utf-8", errors="ignore")
+        assets = []
+        pattern = re.compile(rf'href="(/{re.escape(owner)}/{re.escape(repo)}/releases/download/{re.escape(tag)}/([^"?]+))"')
+        seen = set()
+        for path, name in pattern.findall(html):
+            if name in seen:
+                continue
+            seen.add(name)
+            dl_url = f"https://github.com{path}"
+            assets.append({"name": name, "url": dl_url, "browser_download_url": dl_url, "size": 0})
+        return {"tag_name": tag, "assets": assets}
+    except Exception as e:
+        print(f"Web fallback release error: {e}")
+    return None
+
 def get_latest_github_release():
     """Отримує найсвіжіший реліз з GitHub репозиторію."""
     url = f"{GITHUB_API_BASE}/releases/latest"
@@ -54,7 +86,9 @@ def get_latest_github_release():
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        # If /latest 404s, fallback to first in /releases
+        # If /latest 404s or 403 rate limit, try /releases then web fallback
+        if e.code == 403:
+            return _get_release_via_web_fallback()
         try:
             req_all = urllib.request.Request(f"{GITHUB_API_BASE}/releases", headers=get_headers())
             with urllib.request.urlopen(req_all, timeout=10) as resp:
@@ -63,9 +97,10 @@ def get_latest_github_release():
                     return releases[0]
         except Exception:
             pass
+        return _get_release_via_web_fallback()
     except Exception as e:
         print(f"Error fetching latest release: {e}")
-    return None
+        return _get_release_via_web_fallback()
 
 def get_latest_client_jar_asset(release=None):
     """
@@ -86,7 +121,14 @@ def get_latest_client_jar_asset(release=None):
     return candidates[0]
 
 def fetch_remote_manifest():
-    """Отримує актуальний manifest.json напряму через GitHub API."""
+    """Отримує актуальний manifest.json (через raw.githubusercontent.com без rate limit, або GitHub API)."""
+    raw_url = "https://raw.githubusercontent.com/SoSohik/lunarix-client/main/manifest.json"
+    try:
+        req = urllib.request.Request(raw_url, headers={"User-Agent": "LunarixLauncher/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8-sig"))
+    except Exception:
+        pass
     url = f"{GITHUB_API_BASE}/contents/manifest.json"
     req = urllib.request.Request(url, headers=get_headers(accept="application/vnd.github.raw"))
     try:
@@ -551,7 +593,7 @@ def _download_file(url, target_path, progress_cb=None, expected_size=0, timeout=
                 pass
         raise
 
-LAUNCHER_VERSION = "1.3.10"
+LAUNCHER_VERSION = "1.3.11"
 
 def is_newer_version(remote, current):
     """Перевіряє, чи віддалена версія новіша за поточну."""
