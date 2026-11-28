@@ -144,7 +144,7 @@ def is_game_installed(game_dir):
     has_client_jar = False
     if os.path.exists(mods_dir):
         for f in os.listdir(mods_dir):
-            if f.lower().startswith("lunarix-client") and f.lower().endswith(".jar"):
+            if f.lower().startswith("lunarix") and f.lower().endswith(".jar"):
                 has_client_jar = True
                 break
 
@@ -325,6 +325,8 @@ def install_or_update_game(game_dir, progress_cb=None, log_cb=None):
             local_mod = os.path.join(appdata_mc, "mods", "Lunarix-Client-1.21.11-1.0.jar")
             if os.path.exists(local_mod):
                 shutil.copy2(local_mod, target_mod_path)
+            else:
+                raise RuntimeError("Не знайдено файл Lunarix Client (.jar) у релізі GitHub та локально. Перевірте з'єднання або реліз на GitHub.")
 
     # 6. Fabric API
     if progress_cb:
