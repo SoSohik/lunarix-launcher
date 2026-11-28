@@ -249,14 +249,18 @@ def install_or_update_game(game_dir, progress_cb=None, log_cb=None):
 
     if need_v_json:
         log(f"[*] Завантаження оновленого {VERSION_NAME}.json з GitHub...")
+        json_raw_url = "https://raw.githubusercontent.com/SoSohik/lunarix-client/main/versions/Lunarix%20Client%201.21.11/Lunarix%20Client%201.21.11.json"
         json_api_url = f"{GITHUB_API_BASE}/contents/versions/Lunarix%20Client%201.21.11/Lunarix%20Client%201.21.11.json"
         try:
-            download_github_asset(json_api_url, v_json_target, progress_cb=progress_cb, accept="application/vnd.github.raw")
-        except Exception as e:
-            print(f"Warning downloading version json from GitHub: {e}")
-            local_json = os.path.join(appdata_mc, "versions", f"Fabric {MC_VERSION}", f"Fabric {MC_VERSION}.json")
-            if os.path.exists(local_json):
-                shutil.copy2(local_json, v_json_target)
+            _download_file(json_raw_url, v_json_target, progress_cb=progress_cb)
+        except Exception:
+            try:
+                download_github_asset(json_api_url, v_json_target, progress_cb=progress_cb, accept="application/vnd.github.raw")
+            except Exception as e:
+                print(f"Warning downloading version json from GitHub: {e}")
+                local_json = os.path.join(appdata_mc, "versions", f"Fabric {MC_VERSION}", f"Fabric {MC_VERSION}.json")
+                if os.path.exists(local_json):
+                    shutil.copy2(local_json, v_json_target)
 
     # 3. Version JAR (Minecraft core)
     v_jar_target = os.path.join(versions_dir, f"{VERSION_NAME}.jar")
@@ -593,7 +597,7 @@ def _download_file(url, target_path, progress_cb=None, expected_size=0, timeout=
                 pass
         raise
 
-LAUNCHER_VERSION = "1.3.11"
+LAUNCHER_VERSION = "1.3.12"
 
 def is_newer_version(remote, current):
     """Перевіряє, чи віддалена версія новіша за поточну."""
