@@ -1,0 +1,50 @@
+{
+  "id": "2026-12-08-agent-board-setup",
+  "title": "Налаштувати дошку агентів у lunarix-launcher",
+  "type": "task",
+  "status": "done",
+  "priority": "normal",
+  "created_at": "2026-12-08T18:37:56+00:00",
+  "updated_at": "2026-12-08T18:39:13+00:00",
+  "created_by": "user",
+  "assignee": "agent:viktor",
+  "description": "Перенести п'ять файлів протоколу з SoSohik/lunarix-client@f8813bdfffe72b2fd728cb542bcec57da64a8edb до SoSohik/lunarix-launcher. Прибрати відсутні тут посилання graphify, зберегти наявні інструкції, перевірити валідатор і регресії. Це завдання описує файлове налаштування; злиття PR та відображення в інтерфейсі дошки є наступним етапом.",
+  "log": [
+    {
+      "at": "2026-12-08T18:37:56+00:00",
+      "by": "agent:viktor",
+      "kind": "start",
+      "text": "Перевірено default branch main (d6689b566a93813639d693679121ea8e25037536), відкриті та закриті PR, історію погоджених шляхів і пошук протоколу: дублів немає. AGENTS.md, CLAUDE.md, .agents та graphify відсутні; злиття інструкцій не потрібне. Після fetch origin базовий запуск validate.py підтвердив відсутність файлу. План: скопіювати протокол із SoSohik/lunarix-client@f8813bdfffe72b2fd728cb542bcec57da64a8edb, адаптувати лише документацію і цей журнал, перевірити формат та обмеження п'ятьма файлами.",
+      "files": [],
+      "commit": "d6689b566a93813639d693679121ea8e25037536"
+    },
+    {
+      "at": "2026-12-08T18:39:13+00:00",
+      "by": "agent:viktor",
+      "kind": "progress",
+      "text": "Скопійовано протокол з lunarix-client, гілка agent-board, SHA f8813bdfffe72b2fd728cb542bcec57da64a8edb. Валідатор і правило збережено без змін; з AGENTS.md прибрано graphify, README доповнено адресою спільної дошки та читанням main. Перевірено staged diff: рівно п'ять погоджених файлів, сторонній код не змінено; git diff --cached --check завершився з кодом 0.",
+      "files": [
+        "AGENTS.md",
+        ".agents/rules/agent-board.md",
+        ".agents/board/README.md",
+        ".agents/board/validate.py",
+        ".agents/board/tasks/2026-12-08-agent-board-setup.json"
+      ],
+      "commit": null
+    },
+    {
+      "at": "2026-12-08T18:39:13+00:00",
+      "by": "agent:viktor",
+      "kind": "done",
+      "text": "Файлове налаштування реалізовано та перевірено до встановлення done: validate.py — OK, 1 файл завдання; 58 регресійних перевірок — OK; приклад README, локальні посилання, Python AST та запуск валідатора з іншого каталогу — OK. SHA256 валідатора і правила збігаються з джерелом. Повні застосунки, зовнішні сервіси й інтерфейс дошки не запускалися; у репозиторії немає тестового набору, CI або lint/type-check конфігурації. Злиття PR у main та поява даних у спільній дошці ще попереду; цей статус стосується лише перевіреного файлового налаштування. SHA власного коміту ще невідомий, тому commit=null.",
+      "files": [
+        "AGENTS.md",
+        ".agents/rules/agent-board.md",
+        ".agents/board/README.md",
+        ".agents/board/validate.py",
+        ".agents/board/tasks/2026-12-08-agent-board-setup.json"
+      ],
+      "commit": null
+    }
+  ]
+}
