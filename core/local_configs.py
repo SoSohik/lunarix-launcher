@@ -38,15 +38,15 @@ WINDOWS_RESERVED = (
 )
 _NAME_RE = re.compile(r"^[^\\/:*?\"<>|]+$")
 
-BG = "#070e1c"
-CARD = "#0b162c"
-INNER = "#081020"
-BORDER = "#1e3a5f"
-BLUE = "#2563eb"
-BLUE_H = "#1d4ed8"
-CYAN = "#38bdf8"
-TXT = "#f8fafc"
-MUTED = "#8aa4c8"
+BG = "#0a0c11"
+CARD = "#12151c"
+INNER = "#0c0f14"
+BORDER = "#232936"
+BLUE = "#3dd6ff"
+BLUE_H = "#22c3f0"
+CYAN = "#6fe3ff"
+TXT = "#ecf0f6"
+MUTED = "#9aa3b5"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -341,7 +341,7 @@ class ConfigEditorWindow(ctk.CTkToplevel):
         self.mode_switch = ctk.CTkSegmentedButton(
             head, values=["Графічний", "Текст"],
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            selected_color=BLUE, selected_hover_color=BLUE_H,
+            selected_color="#2a3142", selected_hover_color="#323a4d",
             command=self._on_mode_change,
         )
         self.mode_switch.set("Графічний")
@@ -350,21 +350,21 @@ class ConfigEditorWindow(ctk.CTkToplevel):
         ctk.CTkButton(
             head, text="💾  Зберегти", width=110, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color=BLUE, hover_color=BLUE_H, corner_radius=10,
+            fg_color=BLUE, hover_color=BLUE_H, text_color="#04131a", corner_radius=10,
             command=self._save,
         ).pack(side="right", padx=(0, 8), pady=12)
 
         ctk.CTkButton(
             head, text="↺  Перечитати", width=110, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=INNER, hover_color="#182c4d", text_color=TXT,
+            fg_color=INNER, hover_color="#232936", text_color=TXT,
             corner_radius=10, command=self._reload_prompt,
         ).pack(side="right", padx=(0, 8), pady=12)
 
         ctk.CTkButton(
             head, text="✕  Закрити", width=90, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=INNER, hover_color="#182c4d", text_color=MUTED,
+            fg_color=INNER, hover_color="#232936", text_color=MUTED,
             corner_radius=10, command=self._on_close,
         ).pack(side="right", pady=12)
 
@@ -565,7 +565,7 @@ class ConfigEditorWindow(ctk.CTkToplevel):
         chip = ctk.CTkButton(
             header, text=key_name(key_val), width=86, height=26,
             font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
-            fg_color=INNER, hover_color="#1d3f78", text_color=CYAN,
+            fg_color=INNER, hover_color="#232936", text_color=CYAN,
             corner_radius=8, anchor="center",
             command=lambda m=mod_name, b=None: self._start_capture(
                 self._module_chips[m],
@@ -680,7 +680,7 @@ class ConfigEditorWindow(ctk.CTkToplevel):
             chip = ctk.CTkButton(
                 holder, text=key_name(value), width=86, height=24,
                 font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
-                fg_color=CARD, hover_color="#1d3f78", text_color=CYAN,
+                fg_color=CARD, hover_color="#232936", text_color=CYAN,
                 corner_radius=8,
                 command=lambda: self._start_capture(
                     chip, lambda code: self._apply_bind(chip, code, setter)),
