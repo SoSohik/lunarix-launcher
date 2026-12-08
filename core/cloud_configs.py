@@ -11,6 +11,8 @@ import urllib.error
 import urllib.parse
 from core.config import get_data_dir, get_cache_dir
 
+USER_AGENT = "LunarixLauncher"
+
 ADMIN_NOTIFICATION_EMAIL = "pasternakmarkian@gmail.com"
 
 SUPABASE_URL = "https://bgbglvqfrfswopxukdga.supabase.co"

@@ -35,6 +35,7 @@ import customtkinter as ctk
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 import numpy as np
 import io
+import shutil
 
 try:
     import cv2
@@ -179,19 +180,222 @@ from core.local_configs import (
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("dark-blue")
 
-# ─── Next-Gen Fluent Dark Palette ────────────────────────────────────────────────
-BG_MAIN         = "#0b0f19"
-BG_SIDEBAR      = "#070b13"
-BG_GLASS_CARD   = "#111827"
-BG_GLASS_INNER  = "#0d1322"
-BORDER_GLASS    = "#1f293d"
-BORDER_GLOW     = "#2d3748"
-ACCENT_BLUE     = "#3b82f6"
-ACCENT_BLUE_HOVER = "#2563eb"
-ACCENT_CYAN     = "#60a5fa"
-TEXT_WHITE      = "#ffffff"
-TEXT_MUTED      = "#94a3b8"
-TEXT_BRIGHT     = "#f1f5f9"
+# ─── Lunarix "Night Arena" palette ────────────────────────────────────────────
+# Cool graphite neutrals (one temperature), one electric-cyan accent taken from
+# the Lunarix crescent logo. Surfaces separate by fill steps, not outlines.
+BG_MAIN         = "#0a0c11"   # window ground
+BG_SIDEBAR      = "#0e1117"   # navigation rail
+BG_GLASS_CARD   = "#12151c"   # cards / panels
+BG_GLASS_INNER  = "#0c0f14"   # recessed: inputs, lists
+BG_RAISED       = "#1a1e28"   # secondary buttons, chips
+BG_HOVER        = "#232936"   # hover state layer on neutral surfaces
+BORDER_GLASS    = "#232936"   # quiet hairline (inputs only)
+BORDER_GLOW     = "#2c3342"
+ACCENT_BLUE     = "#3dd6ff"   # primary action (name kept for compatibility)
+ACCENT_BLUE_HOVER = "#22c3f0"
+ACCENT_CYAN     = "#6fe3ff"   # accent text on dark
+ACCENT_TINT     = "#0f2330"   # selected state background
+ACCENT_INK      = "#04131a"   # text on accent fills
+TEXT_WHITE      = "#ecf0f6"
+TEXT_MUTED      = "#9aa3b5"
+TEXT_BRIGHT     = "#ecf0f6"
+TEXT_FAINT      = "#6b7385"
+SEG_SELECTED    = "#2a3142"
+SEG_SELECTED_HOVER = "#323a4d"
+
+# Display face: bundled condensed grotesk (assets/fonts, OFL). Falls back to
+# Segoe UI Bold when the font cannot be registered.
+DISPLAY_FONT_FAMILY = "Lunarix Display"
+DISPLAY_FONT    = "Segoe UI"
+DISPLAY_WEIGHT  = "bold"
+
+
+def _register_bundled_fonts():
+    """Make assets/fonts/*.ttf visible to Tk for this process only (Windows)."""
+    fonts_dir = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__))), "assets", "fonts")
+    if os.name != 'nt' or not os.path.isdir(fonts_dir):
+        return
+    try:
+        FR_PRIVATE = 0x10
+        for fn in os.listdir(fonts_dir):
+            if fn.lower().endswith((".ttf", ".otf")):
+                ctypes.windll.gdi32.AddFontResourceExW(os.path.join(fonts_dir, fn), FR_PRIVATE, 0)
+    except Exception:
+        pass
+
+
+def _activate_display_font(root):
+    """Switch headings to the bundled display face if Tk can see it."""
+    global DISPLAY_FONT, DISPLAY_WEIGHT
+    try:
+        import tkinter.font as tkfont
+        if DISPLAY_FONT_FAMILY in tkfont.families(root):
+            DISPLAY_FONT = DISPLAY_FONT_FAMILY
+            DISPLAY_WEIGHT = "normal"
+    except Exception:
+        pass
+
+
+def _apply_lunarix_theme():
+    """Re-tint CustomTkinter's built-in theme defaults to the Lunarix palette."""
+    th = ctk.ThemeManager.theme
+
+    def s(widget, key, val):
+        try:
+            if widget in th and key in th[widget]:
+                th[widget][key] = [val, val]
+        except Exception:
+            pass
+
+    s("CTk", "fg_color", BG_MAIN)
+    s("CTkToplevel", "fg_color", BG_MAIN)
+    s("CTkFrame", "fg_color", BG_GLASS_CARD)
+    s("CTkFrame", "top_fg_color", BG_RAISED)
+    s("CTkFrame", "border_color", BORDER_GLASS)
+    s("CTkButton", "fg_color", BG_RAISED)
+    s("CTkButton", "hover_color", BG_HOVER)
+    s("CTkButton", "border_color", BORDER_GLASS)
+    s("CTkButton", "text_color", TEXT_WHITE)
+    s("CTkButton", "text_color_disabled", TEXT_FAINT)
+    s("CTkLabel", "text_color", TEXT_WHITE)
+    s("CTkEntry", "fg_color", BG_GLASS_INNER)
+    s("CTkEntry", "border_color", BORDER_GLASS)
+    s("CTkEntry", "text_color", TEXT_WHITE)
+    s("CTkEntry", "placeholder_text_color", TEXT_FAINT)
+    s("CTkCheckBox", "fg_color", ACCENT_BLUE)
+    s("CTkCheckBox", "border_color", "#3a4254")
+    s("CTkCheckBox", "hover_color", ACCENT_BLUE_HOVER)
+    s("CTkCheckBox", "checkmark_color", ACCENT_INK)
+    s("CTkCheckBox", "text_color", TEXT_WHITE)
+    s("CTkSwitch", "fg_color", SEG_SELECTED)
+    s("CTkSwitch", "progress_color", ACCENT_BLUE)
+    s("CTkSwitch", "button_color", TEXT_WHITE)
+    s("CTkSwitch", "button_hover_color", "#ecf0f6")
+    s("CTkSwitch", "text_color", TEXT_WHITE)
+    s("CTkRadioButton", "fg_color", ACCENT_BLUE)
+    s("CTkRadioButton", "border_color", "#3a4254")
+    s("CTkRadioButton", "hover_color", ACCENT_BLUE_HOVER)
+    s("CTkSlider", "fg_color", SEG_SELECTED)
+    s("CTkSlider", "progress_color", ACCENT_BLUE)
+    s("CTkSlider", "button_color", TEXT_WHITE)
+    s("CTkSlider", "button_hover_color", ACCENT_CYAN)
+    s("CTkProgressBar", "fg_color", "#1c212b")
+    s("CTkProgressBar", "progress_color", ACCENT_BLUE)
+    s("CTkSegmentedButton", "fg_color", BG_GLASS_INNER)
+    s("CTkSegmentedButton", "selected_color", SEG_SELECTED)
+    s("CTkSegmentedButton", "selected_hover_color", SEG_SELECTED_HOVER)
+    s("CTkSegmentedButton", "unselected_color", BG_GLASS_INNER)
+    s("CTkSegmentedButton", "unselected_hover_color", BG_RAISED)
+    s("CTkSegmentedButton", "text_color", TEXT_WHITE)
+    s("CTkScrollbar", "button_color", "#232936")
+    s("CTkScrollbar", "button_hover_color", "#323a4d")
+    s("CTkOptionMenu", "fg_color", BG_RAISED)
+    s("CTkOptionMenu", "button_color", BG_HOVER)
+    s("CTkOptionMenu", "button_hover_color", BORDER_GLOW)
+    s("CTkComboBox", "fg_color", BG_GLASS_INNER)
+    s("CTkComboBox", "border_color", BORDER_GLASS)
+    s("CTkComboBox", "button_color", BG_HOVER)
+    s("CTkComboBox", "button_hover_color", BORDER_GLOW)
+    s("CTkScrollableFrame", "label_fg_color", BG_RAISED)
+    s("CTkTextbox", "fg_color", BG_GLASS_INNER)
+    s("CTkTextbox", "border_color", BORDER_GLASS)
+    s("CTkTextbox", "text_color", TEXT_WHITE)
+    s("CTkTextbox", "scrollbar_button_color", "#232936")
+    s("CTkTextbox", "scrollbar_button_hover_color", "#323a4d")
+    s("DropdownMenu", "fg_color", BG_RAISED)
+    s("DropdownMenu", "hover_color", BORDER_GLOW)
+    s("DropdownMenu", "text_color", TEXT_WHITE)
+
+
+_apply_lunarix_theme()
+_register_bundled_fonts()
+
+
+def _hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def render_hero_art(w, h, radius=18):
+    """Hero artwork: Lunarix crescent with a soft cold glow and a few pixel
+    'stars', fading into the card surface on the left so widgets on the left
+    sit on a flat colour. Corners are pre-filled with the window colour."""
+    w = max(int(w), 200)
+    h = max(int(h), 200)
+    card = np.array(_hex_rgb(BG_GLASS_CARD), dtype=np.float32)
+    img = np.ones((h, w, 3), dtype=np.float32) * card
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # Reserve the launch stack's real width, including at the minimum window size.
+    content_edge = min(w * 0.65, 426 * max(1.0, radius / 18))
+    art_width = max(1, w - content_edge)
+    cx, cy = content_edge + art_width * 0.50, h * 0.50
+    r_out = min(h * 0.40, art_width * 0.48)
+
+    # soft glow behind the moon
+    d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    glow = np.clip(1.0 - d / (r_out * 1.6), 0, 1) ** 2.2
+    glow_col = np.array([18, 120, 170], dtype=np.float32)
+    img += glow[..., None] * (glow_col * 0.55)
+
+    # crescent = outer disc minus offset disc
+    ox, oy = cx + r_out * 0.42, cy - r_out * 0.20
+    d2 = np.sqrt((xx - ox) ** 2 + (yy - oy) ** 2)
+    edge = 1.5
+    a_out = np.clip((r_out - d) / edge, 0, 1)
+    a_in = np.clip((d2 - r_out * 0.86) / edge, 0, 1)
+    moon = a_out * a_in
+    # gradient along the crescent: electric cyan (top) -> violet (bottom), like the logo
+    t = np.clip((yy - (cy - r_out)) / (2 * r_out), 0, 1)
+    c1 = np.array([61, 214, 255], dtype=np.float32)
+    c2 = np.array([104, 72, 230], dtype=np.float32)
+    moon_col = c1[None, None, :] * (1 - t[..., None]) + c2[None, None, :] * t[..., None]
+    # inner rim light
+    rim = np.clip(1.0 - np.abs(d - r_out * 0.93) / (r_out * 0.12), 0, 1) * a_out * a_in
+    moon_col = moon_col + rim[..., None] * 60
+    img = img * (1 - moon[..., None]) + moon_col * moon[..., None]
+
+    # pixel stars (deterministic)
+    rng = np.random.default_rng(11)
+    for _ in range(26):
+        sx = int(w * rng.uniform(0.45, 0.98))
+        sy = int(h * rng.uniform(0.06, 0.94))
+        if np.hypot(sx - cx, sy - cy) < r_out * 1.05:
+            continue
+        sz = int(rng.choice([2, 2, 3, 4]))
+        br = rng.uniform(0.25, 0.8)
+        img[sy:sy + sz, sx:sx + sz] = img[sy:sy + sz, sx:sx + sz] * (1 - br) + np.array([200, 236, 255]) * br
+
+    # fade art into the flat card colour on the left half
+    fade = np.clip((xx - w * 0.46) / (w * 0.20), 0, 1)
+    fade = fade * fade * (3 - 2 * fade)
+    img = card * (1 - fade[..., None]) + img * fade[..., None]
+
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    pil = Image.fromarray(img, "RGB")
+
+    # pre-fill rounded corners with the window colour
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
+    base = Image.new("RGB", (w, h), _hex_rgb(BG_MAIN))
+    base.paste(pil, (0, 0), mask)
+    return base
+
+FONT_MAIN_NAME   = "Segoe UI"
+FONT_TITLE_NAME  = "Segoe UI Variable Display"
+FONT_MONO_NAME   = "Consolas"
+
+def ui_font(size=12, weight="normal"):
+    """Стандартний сучасний системний шрифт інтерфейсу."""
+    return ctk.CTkFont(family=FONT_MAIN_NAME, size=size, weight=weight)
+
+def title_font(size=16, weight="bold"):
+    """Шрифт для помітних заголовків та статусних бейджів."""
+    return ctk.CTkFont(family=DISPLAY_FONT, size=size, weight=DISPLAY_WEIGHT)
+
+def mono_font(size=11, weight="normal"):
+    """Моноширинний шрифт для кодів, версій та хешів."""
+    return ctk.CTkFont(family=FONT_MONO_NAME, size=size, weight=weight)
 
 # Background video in Downloads
 DOWNLOADS_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -306,10 +510,9 @@ class AltSwitcherWidget(ctk.CTkFrame):
     def __init__(self, parent, initial_username="Player", on_change=None, **kwargs):
         super().__init__(
             parent,
-            fg_color="#111827",
-            corner_radius=14,
-            border_width=1,
-            border_color="#1f293d",
+            fg_color=BG_GLASS_CARD,
+            corner_radius=12,
+            border_width=0,
             **kwargs
         )
         self._on_change = on_change
@@ -327,35 +530,35 @@ class AltSwitcherWidget(ctk.CTkFrame):
 
     def _build(self):
         self.inner = ctk.CTkFrame(self, fg_color="transparent")
-        self.inner.pack(fill="x", padx=8, pady=4)
+        self.inner.pack(fill="x", padx=10, pady=5)
 
         self.avatar_lbl = ctk.CTkLabel(
-            self.inner, text="", width=32, height=32, corner_radius=8
+            self.inner, text="", width=32, height=32, corner_radius=6
         )
         self.avatar_lbl.pack(side="left", padx=(0, 8))
 
         info_col = ctk.CTkFrame(self.inner, fg_color="transparent")
-        info_col.pack(side="left", padx=(0, 8))
+        info_col.pack(side="left", padx=(0, 10))
 
         self.name_lbl = ctk.CTkLabel(
             info_col, text=self._current,
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            font=ui_font(size=12, weight="bold"),
             text_color=TEXT_WHITE, anchor="w"
         )
         self.name_lbl.pack(anchor="w")
 
         self.sub_lbl = ctk.CTkLabel(
-            info_col, text="Offline Mode",
-            font=ctk.CTkFont(family="Segoe UI", size=9),
-            text_color=ACCENT_CYAN, anchor="w"
+            info_col, text="Локальний акаунт",
+            font=ctk.CTkFont(family="Segoe UI", size=10),
+            text_color=TEXT_FAINT, anchor="w"
         )
         self.sub_lbl.pack(anchor="w")
 
         self.arrow_btn = ctk.CTkButton(
             self.inner, text="▼", width=24, height=24,
             font=ctk.CTkFont(size=9),
-            fg_color="#0e1f38", hover_color=ACCENT_BLUE,
-            text_color=TEXT_WHITE, corner_radius=6,
+            fg_color=BG_RAISED, hover_color=BG_HOVER,
+            text_color=TEXT_MUTED, corner_radius=6,
             command=self._toggle_popup
         )
         self.arrow_btn.pack(side="right")
@@ -404,16 +607,16 @@ class AltSwitcherWidget(ctk.CTkFrame):
         popup = tk.Toplevel(self)
         popup.wm_overrideredirect(True)
         popup.geometry(f"{w}x{min(len(self._alts) * 44 + 60, 260)}+{x}+{y}")
-        popup.configure(bg="#070c18")
+        popup.configure(bg="#0a0c11")
         popup.attributes("-topmost", True)
         self._popup = popup
 
-        frame = ctk.CTkScrollableFrame(popup, fg_color="#0b162c", corner_radius=12)
+        frame = ctk.CTkScrollableFrame(popup, fg_color="#12151c", corner_radius=12)
         frame.pack(fill="both", expand=True, padx=1, pady=1)
 
         for alt in self._alts:
             is_active = (alt == self._current)
-            row_color = "#122545" if is_active else "transparent"
+            row_color = "#0f2330" if is_active else "transparent"
             row = ctk.CTkFrame(frame, fg_color=row_color, corner_radius=8)
             row.pack(fill="x", padx=4, pady=2)
 
@@ -427,21 +630,21 @@ class AltSwitcherWidget(ctk.CTkFrame):
 
             ctk.CTkLabel(
                 row, text=alt,
-                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold" if is_active else "normal"),
+                font=ui_font(size=12, weight="bold" if is_active else "normal"),
                 text_color=ACCENT_CYAN if is_active else TEXT_WHITE, anchor="w"
             ).pack(side="left", fill="x", expand=True)
 
             if is_active:
-                ctk.CTkLabel(row, text="✓", font=ctk.CTkFont(size=12, weight="bold"), text_color=ACCENT_CYAN).pack(side="right", padx=8)
+                ctk.CTkLabel(row, text="✓", font=ui_font(size=12, weight="bold"), text_color=ACCENT_CYAN).pack(side="right", padx=8)
             else:
                 ctk.CTkButton(
                     row, text="Вибрати", width=65, height=22,
-                    font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-                    fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=11,
+                    font=ui_font(size=10, weight="bold"),
+                    fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=7,
                     command=lambda a=alt: self._select_alt(a, popup)
-                ).pack(side="right", padx=6, pady=4)
+                , text_color=ACCENT_INK).pack(side="right", padx=6, pady=4)
 
-        sep = ctk.CTkFrame(frame, fg_color="#1d3557", height=1)
+        sep = ctk.CTkFrame(frame, fg_color="#232936", height=1)
         sep.pack(fill="x", padx=8, pady=(4, 2))
 
         add_row = ctk.CTkFrame(frame, fg_color="transparent")
@@ -450,16 +653,16 @@ class AltSwitcherWidget(ctk.CTkFrame):
         new_entry = ctk.CTkEntry(
             add_row, placeholder_text="Новий нікнейм...",
             height=28, font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color="#060d1a", border_color=BORDER_GLASS, corner_radius=8
+            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=8
         )
         new_entry.pack(side="left", fill="x", expand=True, padx=(4, 4))
 
         ctk.CTkButton(
             add_row, text="+", width=28, height=28,
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ui_font(size=14, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
             command=lambda: self._add_new_alt(new_entry.get().strip(), popup)
-        ).pack(side="right", padx=(0, 4))
+        , text_color=ACCENT_INK).pack(side="right", padx=(0, 4))
 
         popup.bind("<FocusOut>", lambda e: self._close_popup_safe(popup))
 
@@ -488,17 +691,18 @@ class AltSwitcherWidget(ctk.CTkFrame):
 #  Shimmer Progress Bar (Canvas-based)
 # ══════════════════════════════════════════════════════════════════════════════
 class GlassProgressBar(tk.Canvas):
-    BAR_H = 10
-    CORNER = 5
+    """Slim progress bar: graphite track, electric-cyan fill with a soft shimmer."""
+    BAR_H = 8
+    CORNER = 4
 
     def __init__(self, parent, width=360, **kwargs):
-        kwargs.setdefault("bg", "#081020")
+        kwargs.setdefault("bg", BG_GLASS_CARD)
         kwargs.setdefault("highlightthickness", 0)
         kwargs.setdefault("bd", 0)
         super().__init__(
             parent,
             width=width,
-            height=self.BAR_H + 6,
+            height=self.BAR_H + 4,
             **kwargs
         )
         self._bar_width = width
@@ -519,32 +723,32 @@ class GlassProgressBar(tk.Canvas):
         self.delete("all")
         w = self._bar_width
         h = self.BAR_H
-        pad_y = 3
+        pad_y = 2
 
-        self._rounded_rect(2, pad_y, w - 2, pad_y + h, self.CORNER, fill="#071222", outline="#1d3557")
+        self._rounded_rect(1, pad_y, w - 1, pad_y + h, self.CORNER, fill="#1c212b", outline="")
 
-        fill_w = int((w - 4) * self._value)
+        fill_w = int((w - 2) * self._value)
         if fill_w > 0:
+            c0 = (0x22, 0xc3, 0xf0)
+            c1 = (0x6f, 0xe3, 0xff)
             for i in range(fill_w):
                 ratio = i / max(fill_w - 1, 1)
-                r = int(0x25 + (0x38 - 0x25) * ratio)
-                g = int(0x63 + (0xbd - 0x63) * ratio)
-                b = int(0xeb + (0xf8 - 0xeb) * ratio)
-                color = f"#{r:02x}{g:02x}{b:02x}"
-                self.create_line(2 + i, pad_y + 1, 2 + i, pad_y + h - 1, fill=color)
-
-            self.create_line(2, pad_y + 1, 2 + fill_w, pad_y + 1, fill="#7dd3fc", width=1)
+                r = int(c0[0] + (c1[0] - c0[0]) * ratio)
+                g = int(c0[1] + (c1[1] - c0[1]) * ratio)
+                b = int(c0[2] + (c1[2] - c0[2]) * ratio)
+                y_in = 1 if (i < 2 or i > fill_w - 3) else 0
+                self.create_line(1 + i, pad_y + y_in, 1 + i, pad_y + h - y_in, fill=f"#{r:02x}{g:02x}{b:02x}")
 
             if self._animating:
                 sx = self._shimmer_x
-                sw = 50
+                sw = 60
                 for i in range(sw):
-                    alpha_ratio = 1.0 - abs(i - sw // 2) / (sw // 2)
-                    brightness = int(alpha_ratio * 200)
-                    color = f"#{brightness:02x}{brightness:02x}{min(brightness + 55, 255):02x}"
+                    k = 1.0 - abs(i - sw // 2) / (sw // 2)
                     xx = sx - sw // 2 + i
-                    if 2 <= xx <= 2 + fill_w:
-                        self.create_line(xx, pad_y + 1, xx, pad_y + h - 1, fill=color)
+                    if 1 <= xx <= 1 + fill_w:
+                        r = int(0x6f + (0xff - 0x6f) * k * 0.6)
+                        g = int(0xe3 + (0xff - 0xe3) * k * 0.6)
+                        self.create_line(xx, pad_y + 1, xx, pad_y + h - 1, fill=f"#{r:02x}{g:02x}ff")
 
     def _rounded_rect(self, x1, y1, x2, y2, r, **kwargs):
         pts = [
@@ -571,7 +775,7 @@ class GlassProgressBar(tk.Canvas):
         if not self._animating or self._value <= 0:
             self._animating = False
             return
-        self._shimmer_x = (self._shimmer_x + 5) % (self._bar_width + 50)
+        self._shimmer_x = (self._shimmer_x + 5) % (self._bar_width + 60)
         self._draw()
         try:
             self.after(30, self._shimmer_loop)
@@ -588,10 +792,10 @@ class LauncherUpdateModal(ctk.CTkFrame):
                  title_text=None, subtitle_text=None, btn_text=None, **kwargs):
         super().__init__(
             parent,
-            fg_color="#070e1c",
+            fg_color="#0c0f14",
             corner_radius=22,
             border_width=2,
-            border_color="#1e293b",
+            border_color="#232936",
             **kwargs
         )
         self.update_info = update_info
@@ -607,8 +811,8 @@ class LauncherUpdateModal(ctk.CTkFrame):
         self.title_lbl = ctk.CTkLabel(
             self,
             text=self._title_text or "ДОСТУПНЕ ОНОВЛЕННЯ ЛАУНЧЕРА",
-            font=ctk.CTkFont(family="Segoe UI", size=18, weight="bold"),
-            text_color="#38bdf8"
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=22, weight=DISPLAY_WEIGHT),
+            text_color="#6fe3ff"
         )
         self.title_lbl.pack(pady=(22, 6))
 
@@ -616,19 +820,19 @@ class LauncherUpdateModal(ctk.CTkFrame):
             self,
             text=self._subtitle_text or f"Знайдено нову версію v{new_ver}!\nБажаєте оновити лаунчер автоматично?",
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color="#94a3b8",
+            text_color="#9aa3b5",
             justify="center"
         )
         self.sub_lbl.pack(pady=(0, 14), padx=20)
 
-        self.progress_bar = ctk.CTkProgressBar(self, width=320, height=8, corner_radius=4, progress_color="#38bdf8")
+        self.progress_bar = ctk.CTkProgressBar(self, width=320, height=8, corner_radius=4, progress_color="#3dd6ff")
         self.progress_bar.set(0)
 
         self.status_lbl = ctk.CTkLabel(
             self,
             text="",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#38bdf8"
+            text_color="#6fe3ff"
         )
 
         self.btn_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -638,19 +842,19 @@ class LauncherUpdateModal(ctk.CTkFrame):
             self.btn_row,
             text=self._btn_text or "Оновити зараз",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            fg_color="#0284c7",
-            hover_color="#0369a1",
+            fg_color="#3dd6ff",
+            hover_color="#22c3f0",
             corner_radius=10,
             command=self._start_update
-        )
+        , text_color=ACCENT_INK)
         self.btn_update.pack(side="left", expand=True, fill="x", padx=(0, 6))
 
         self.btn_cancel = ctk.CTkButton(
             self.btn_row,
             text="Пізніше",
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color="#1e293b",
-            hover_color="#334155",
+            fg_color="#1a1e28",
+            hover_color="#323a4d",
             corner_radius=10,
             command=self._close
         )
@@ -694,9 +898,9 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.active_reset_email = ""
 
         self.title("LUNARIX CLIENT · Авторизація")
-        self.geometry("420x560")
+        self.geometry("420x620")
         self.resizable(False, False)
-        self.configure(fg_color="#070e1c")
+        self.configure(fg_color="#0c0f14")
         self.attributes("-topmost", True)
         apply_windows_modern_style(self)
 
@@ -704,8 +908,8 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
         x = max(0, (sw - 420) // 2)
-        y = max(0, (sh - 560) // 2)
-        self.geometry(f"420x560+{x}+{y}")
+        y = max(0, (sh - 620) // 2)
+        self.geometry(f"420x620+{x}+{y}")
 
         icon_path = os.path.join(BASE_DIR, "assets", "icon.ico")
         if os.path.exists(icon_path):
@@ -725,12 +929,22 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             self.destroy()
 
     def _build_ui(self, initial_error=None):
+        # Brand mark
+        icon_png = os.path.join(BASE_DIR, "assets", "icon.png")
+        if os.path.exists(icon_png):
+            try:
+                _logo = Image.open(icon_png)
+                self._logo_img = ctk.CTkImage(light_image=_logo, dark_image=_logo, size=(56, 56))
+                ctk.CTkLabel(self, image=self._logo_img, text="").pack(pady=(26, 0))
+            except Exception:
+                pass
+
         # Header title
         self.title_lbl = ctk.CTkLabel(
             self,
             text="ВХІД ДО LUNARIX",
-            font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-            text_color="#60a5fa"
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=24, weight=DISPLAY_WEIGHT),
+            text_color="#dfe5ee"
         )
         self.title_lbl.pack(pady=(20, 2))
 
@@ -752,7 +966,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.username_entry = ctk.CTkEntry(
             self.form, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
             placeholder_text="Введіть ваш нікнейм",
-            fg_color="#040914", border_color=BORDER_GLASS, corner_radius=10
+            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
         )
         self.username_entry.pack(fill="x", pady=(0, 8))
 
@@ -762,7 +976,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.email_entry = ctk.CTkEntry(
             self.email_container, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
             placeholder_text="name@example.com",
-            fg_color="#040914", border_color=BORDER_GLASS, corner_radius=10
+            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
         )
         self.email_entry.pack(fill="x")
 
@@ -778,14 +992,14 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.pwd_entry = ctk.CTkEntry(
             pwd_row, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
             show="•", placeholder_text="Введіть пароль",
-            fg_color="#040914", border_color=BORDER_GLASS, corner_radius=10
+            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
         )
         self.pwd_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
         self.eye_btn = ctk.CTkButton(
             pwd_row, text="👁", width=36, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=14),
-            fg_color="#142c54", hover_color="#1e4078", corner_radius=8,
+            fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
             command=self._toggle_pwd_visibility
         )
         self.eye_btn.pack(side="right")
@@ -794,19 +1008,19 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.forgot_btn = ctk.CTkButton(
             self.form, text="Забули пароль? Змінити пароль",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color="transparent", hover_color="#081020",
-            text_color="#60a5fa", height=20,
+            fg_color="transparent", hover_color="#171b24",
+            text_color="#dfe5ee", height=20,
             command=self._switch_to_forgot
         )
         self.forgot_btn.pack(anchor="e", pady=(2, 6))
 
         # Code Container (Step 2: OTP Code + Resend / Change email)
         self.code_container = ctk.CTkFrame(self.form, fg_color="transparent")
-        ctk.CTkLabel(self.code_container, text="6-значний код з пошти", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color="#38bdf8").pack(anchor="w", pady=(0, 2))
+        ctk.CTkLabel(self.code_container, text="6-значний код з пошти", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color="#6fe3ff").pack(anchor="w", pady=(0, 2))
         self.code_entry = ctk.CTkEntry(
             self.code_container, height=34, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             placeholder_text="Введіть 6 цифр з пошти",
-            fg_color="#040914", border_color="#1e293b", corner_radius=10
+            fg_color="#0c0f14", border_color="#232936", corner_radius=10
         )
         self.code_entry.pack(fill="x", pady=(0, 6))
 
@@ -818,13 +1032,13 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.new_pwd_entry = ctk.CTkEntry(
             np_row, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
             show="•", placeholder_text="Введіть новий пароль",
-            fg_color="#040914", border_color=BORDER_GLASS, corner_radius=10
+            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
         )
         self.new_pwd_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.new_eye_btn = ctk.CTkButton(
             np_row, text="👁", width=36, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=14),
-            fg_color="#142c54", hover_color="#1e4078", corner_radius=8,
+            fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
             command=self._toggle_new_pwd_visibility
         )
         self.new_eye_btn.pack(side="right")
@@ -836,7 +1050,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.btn_change_email = ctk.CTkButton(
             code_actions_row, text="✏️ Змінити email",
             font=ctk.CTkFont(family="Segoe UI", size=10),
-            fg_color="#1e293b", hover_color="#334155", text_color="#94a3b8",
+            fg_color="#1a1e28", hover_color="#323a4d", text_color="#9aa3b5",
             height=28, corner_radius=8, command=self._handle_change_email
         )
         self.btn_change_email.pack(side="left", fill="x", expand=True, padx=(0, 4))
@@ -844,7 +1058,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.btn_resend_code = ctk.CTkButton(
             code_actions_row, text="Повторити (40с)",
             font=ctk.CTkFont(family="Segoe UI", size=10),
-            fg_color="#142c54", hover_color="#1e4078", text_color="#38bdf8",
+            fg_color="#1a1e28", hover_color="#232936", text_color="#6fe3ff",
             height=28, corner_radius=8, command=self._handle_resend_code,
             state="disabled"
         )
@@ -862,7 +1076,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.msg_lbl = ctk.CTkLabel(
             self, text=initial_error or "",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#f87171" if initial_error else "#38bdf8",
+            text_color="#ff7a85" if initial_error else "#6fe3ff",
             wraplength=340, justify="center"
         )
         self.msg_lbl.pack(pady=(0, 6))
@@ -875,7 +1089,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
             height=40, corner_radius=12,
             command=self._handle_action
-        )
+        , text_color=ACCENT_INK)
         self.action_btn.pack(fill="x", padx=28, pady=(0, 8))
 
         # Mode switch button
@@ -883,7 +1097,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             self,
             text="Немає акаунту? Створити новий",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color="transparent", hover_color="#0e1f38",
+            fg_color="transparent", hover_color="#1a1e28",
             text_color=ACCENT_CYAN,
             command=self._toggle_mode
         )
@@ -892,18 +1106,18 @@ class SupabaseAuthModal(ctk.CTkToplevel):
     def _toggle_pwd_visibility(self):
         if self.pwd_entry.cget("show") == "•":
             self.pwd_entry.configure(show="")
-            self.eye_btn.configure(fg_color="#1d4ed8")
+            self.eye_btn.configure(fg_color="#22c3f0", text_color=TEXT_WHITE)
         else:
             self.pwd_entry.configure(show="•")
-            self.eye_btn.configure(fg_color="#142c54")
+            self.eye_btn.configure(fg_color="#1a1e28", text_color=TEXT_WHITE)
 
     def _toggle_new_pwd_visibility(self):
         if self.new_pwd_entry.cget("show") == "•":
             self.new_pwd_entry.configure(show="")
-            self.new_eye_btn.configure(fg_color="#1d4ed8")
+            self.new_eye_btn.configure(fg_color="#22c3f0", text_color=TEXT_WHITE)
         else:
             self.new_pwd_entry.configure(show="•")
-            self.new_eye_btn.configure(fg_color="#142c54")
+            self.new_eye_btn.configure(fg_color="#1a1e28", text_color=TEXT_WHITE)
 
     def _start_resend_timer(self, seconds=40):
         if self.resend_timer_id:
@@ -921,7 +1135,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             self.btn_resend_code.configure(
                 state="disabled",
                 text=f"Повторити ({self.resend_seconds_left}с)",
-                fg_color="#1e293b",
+                fg_color="#1a1e28",
                 text_color=TEXT_MUTED
             )
             self.resend_seconds_left -= 1
@@ -930,9 +1144,9 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             self.btn_resend_code.configure(
                 state="normal",
                 text="🔄 Надіслати повторно",
-                fg_color="#142c54",
-                hover_color="#1e4078",
-                text_color="#38bdf8"
+                fg_color="#1a1e28",
+                hover_color="#232936",
+                text_color="#6fe3ff"
             )
             self.resend_timer_id = None
 
@@ -944,7 +1158,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         self.email_entry.focus()
         btn_text = "ОТРИМАТИ КОД З ПОШТИ" if self.mode == "register" else "ОТРИМАТИ КОД НА ПОШТУ"
         self.action_btn.configure(state="normal", text=btn_text)
-        self.msg_lbl.configure(text="Введіть правильну адресу пошти та надішліть код", text_color="#38bdf8")
+        self.msg_lbl.configure(text="Введіть правильну адресу пошти та надішліть код", text_color="#6fe3ff")
 
     def _handle_resend_code(self):
         if self.mode == "register":
@@ -1030,7 +1244,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         else:
             self.new_pwd_container.pack(fill="x", pady=(0, 6))
             self.action_btn.configure(state="normal", text="ПІДТВЕРДИТИ ТА ЗМІНИТИ ПАРОЛЬ")
-        self.msg_lbl.configure(text=f"Код підтвердження надіслано на {target_email}!", text_color="#38bdf8")
+        self.msg_lbl.configure(text=f"Код підтвердження надіслано на {target_email}!", text_color="#6fe3ff")
 
     def _handle_action(self):
         uname = self.username_entry.get().strip()
@@ -1038,7 +1252,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         # ─── 1. FORGOT PASSWORD MODE ──────────────────────────────────────────
         if self.mode == "forgot":
             if not uname:
-                self.msg_lbl.configure(text="Введіть нікнейм або електронну пошту!", text_color="#f87171")
+                self.msg_lbl.configure(text="Введіть нікнейм або електронну пошту!", text_color="#ff7a85")
                 return
 
             if not self.code_sent:
@@ -1067,10 +1281,10 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             code = self.code_entry.get().strip()
             new_p = self.new_pwd_entry.get().strip()
             if not code or len(code) < 4:
-                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#f87171")
+                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#ff7a85")
                 return
             if not new_p or len(new_p) < 4:
-                self.msg_lbl.configure(text="Новий пароль має містити щонайменше 4 символи!", text_color="#f87171")
+                self.msg_lbl.configure(text="Новий пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
                 return
 
             self.action_btn.configure(state="disabled", text="Оновлення паролю...")
@@ -1090,7 +1304,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
                         self.username_entry.insert(0, self.active_reset_user)
                         self.pwd_entry.delete(0, "end")
                         self.pwd_entry.insert(0, new_p)
-                        self.msg_lbl.configure(text="Пароль змінено! Натисніть «Увійти»", text_color="#22c55e")
+                        self.msg_lbl.configure(text="Пароль змінено! Натисніть «Увійти»", text_color="#3ddc97")
                     self.after(0, on_reset_done)
                 else:
                     self.after(0, lambda: self._on_fail(str(msg_u)))
@@ -1102,15 +1316,15 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         if self.mode == "register":
             pwd = self.pwd_entry.get().strip()
             if not uname or len(uname) < 3:
-                self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#f87171")
+                self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#ff7a85")
                 return
             if not pwd or len(pwd) < 4:
-                self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#f87171")
+                self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
                 return
 
             email = self.email_entry.get().strip()
             if not email or "@" not in email or "." not in email:
-                self.msg_lbl.configure(text="Введіть коректну електронну пошту!", text_color="#f87171")
+                self.msg_lbl.configure(text="Введіть коректну електронну пошту!", text_color="#ff7a85")
                 return
 
             # Step 1: Send verification code
@@ -1134,7 +1348,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
             # Step 2: Confirm registration with code
             code = self.code_entry.get().strip()
             if not code or len(code) < 4:
-                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#f87171")
+                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#ff7a85")
                 return
 
             self.action_btn.configure(state="disabled", text="Реєстрація...")
@@ -1157,10 +1371,10 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         # ─── 3. LOGIN MODE ───────────────────────────────────────────────────
         pwd = self.pwd_entry.get().strip()
         if not uname or len(uname) < 3:
-            self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#f87171")
+            self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#ff7a85")
             return
         if not pwd or len(pwd) < 4:
-            self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#f87171")
+            self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
             return
 
         self.action_btn.configure(state="disabled", text="Перевірка...")
@@ -1189,7 +1403,7 @@ class SupabaseAuthModal(ctk.CTkToplevel):
         else:
             btn_text = "УВІЙТИ"
         self.action_btn.configure(state="normal", text=btn_text)
-        self.msg_lbl.configure(text=f"Помилка: {error_msg}", text_color="#f87171")
+        self.msg_lbl.configure(text=f"Помилка: {error_msg}", text_color="#ff7a85")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1199,6 +1413,7 @@ class LunarixLauncherApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.withdraw()  # Головне вікно лаунчера сховане до перевірки авторизації
+        _activate_display_font(self)
 
         self.config_data = load_config()
         self.lang = self.config_data.get("lang", "uk")
@@ -1219,6 +1434,16 @@ class LunarixLauncherApp(ctk.CTk):
         self.cf_limit = 6
         self.cf_total = 0
         self.cf_query = ""
+
+        # Tab Loading Caches to prevent switching stutters
+        self._current_tab_name = None
+        self._cloud_configs_loaded = False
+        self._chat_view_loaded = False
+        self._modrinth_mods_loaded = False
+        self._curseforge_mods_loaded = False
+        self._rp_community_loaded = False
+        self._rp_modrinth_loaded = False
+        self._rp_curseforge_loaded = False
 
         # Resource packs pagination state
         self.rp_mr_page = 0
@@ -1290,8 +1515,8 @@ class LunarixLauncherApp(ctk.CTk):
             try:
                 apply_launcher_update(update_info, progress_cb=progress_cb)
             except Exception as e:
-                def _show_err():
-                    messagebox.showerror("Помилка оновлення", f"Не вдалося автоматично оновити лаунчер:\n{e}")
+                def _show_err(error=e):
+                    messagebox.showerror("Помилка оновлення", f"Не вдалося автоматично оновити лаунчер:\n{error}")
                     if hasattr(self, '_update_modal') and self._update_modal:
                         self._update_modal.destroy()
                         self._update_modal = None
@@ -1347,8 +1572,8 @@ class LunarixLauncherApp(ctk.CTk):
                     self._refresh_game_state()
                 self.after(0, _done)
             except Exception as e:
-                def _show_err():
-                    messagebox.showerror("Помилка оновлення", f"Не вдалося оновити клієнт:\n{e}")
+                def _show_err(error=e):
+                    messagebox.showerror("Помилка оновлення", f"Не вдалося оновити клієнт:\n{error}")
                     if hasattr(self, '_update_modal') and self._update_modal:
                         self._update_modal.destroy()
                         self._update_modal = None
@@ -1561,34 +1786,22 @@ class LunarixLauncherApp(ctk.CTk):
         self.after(33, self._render_video_frame)
 
     def _draw_fallback_gradient(self):
-        w = max(self.winfo_width(), 1060)
-        h = max(self.winfo_height(), 640)
+        w = max(self.winfo_width(), 1140)
+        h = max(self.winfo_height(), 670)
         try:
             y = np.linspace(0, 1, h)[:, None]
             x = np.linspace(0, 1, w)[None, :]
-            # Modern deep navy / slate ambient gradient
-            r = 10 + 6 * y
-            g = 14 + 10 * y
-            b = 24 + 18 * y
-
-            dist1 = np.sqrt((x - 0.8)**2 + (y - 0.2)**2)
-            glow1 = np.clip(1.0 - dist1 / 0.7, 0, 1)**2 * 22.0
-
-            dist2 = np.sqrt((x - 0.15)**2 + (y - 0.85)**2)
-            glow2 = np.clip(1.0 - dist2 / 0.6, 0, 1)**2 * 16.0
-
-            rgb = np.zeros((h, w, 3), dtype=np.uint8)
-            rgb[..., 0] = np.clip(r + glow1 * 0.15, 0, 255).astype(np.uint8)
-            rgb[..., 1] = np.clip(g + glow1 * 0.45 + glow2 * 0.35, 0, 255).astype(np.uint8)
-            rgb[..., 2] = np.clip(b + glow1 * 0.95 + glow2 * 0.75, 0, 255).astype(np.uint8)
-
-            img = Image.fromarray(rgb)
+            base = np.array(_hex_rgb(BG_MAIN), dtype=np.float32)
+            dist1 = np.sqrt((x - 0.85) ** 2 + (y - 0.10) ** 2)
+            glow1 = np.clip(1.0 - dist1 / 0.75, 0, 1) ** 2
+            dist2 = np.sqrt((x - 0.10) ** 2 + (y - 0.95) ** 2)
+            glow2 = np.clip(1.0 - dist2 / 0.6, 0, 1) ** 2
+            rgb = np.zeros((h, w, 3), dtype=np.float32) + base
+            rgb += glow1[..., None] * np.array([4, 22, 30], dtype=np.float32)
+            rgb += glow2[..., None] * np.array([10, 6, 24], dtype=np.float32)
+            img = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
         except Exception:
-            img = Image.new("RGB", (w, h), (7, 12, 24))
-            draw = ImageDraw.Draw(img)
-            for i in range(h):
-                ratio = i / h
-                draw.line([(0, i), (w, i)], fill=(int(7 + 10 * ratio), int(12 + 16 * ratio), int(24 + 28 * ratio)))
+            img = Image.new("RGB", (w, h), _hex_rgb(BG_MAIN))
 
         self._current_photo = ImageTk.PhotoImage(img)
         self._bg_label.configure(image=self._current_photo)
@@ -1669,24 +1882,24 @@ class LunarixLauncherApp(ctk.CTk):
     def _apply_authenticated_user(self):
         if self.auth_user:
             uname = self.auth_user.get("username", "Player")
-            self.user_session_lbl.configure(text=uname, text_color="#f8fafc")
-            self.btn_auth_logout.configure(text="Вийти", fg_color="#142c54", hover_color="#1d3f78")
+            self.user_session_lbl.configure(text=uname, text_color="#ecf0f6")
+            self.btn_auth_logout.configure(text="Вийти", fg_color="#1a1e28", hover_color="#232936", text_color=TEXT_WHITE)
             if hasattr(self, 'user_dot'):
-                self.user_dot.configure(text_color="#22c55e")
+                self.user_dot.configure(text_color="#3ddc97")
         else:
             self.user_session_lbl.configure(text="Гість", text_color=TEXT_MUTED)
-            self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER)
+            self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, text_color=ACCENT_INK)
             if hasattr(self, 'user_dot'):
-                self.user_dot.configure(text_color="#f59e0b")
+                self.user_dot.configure(text_color="#ffb547")
 
     def _on_logout(self):
         clear_auth()
         self.auth_user = None
         self.is_authenticated = False
         self.user_session_lbl.configure(text="Гість", text_color=TEXT_MUTED)
-        self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER)
+        self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, text_color=ACCENT_INK)
         if hasattr(self, 'user_dot'):
-            self.user_dot.configure(text_color="#f59e0b")
+            self.user_dot.configure(text_color="#ffb547")
         self._refresh_game_state()
         self.withdraw()  # Лаунчер ховається, відкривається тільки вікно логіну
         self._show_auth_modal()
@@ -1695,27 +1908,30 @@ class LunarixLauncherApp(ctk.CTk):
     #  Layout: Sidebar + Main Content (Glassmorphic)
     # ──────────────────────────────────────────────────────────────────────────
     def _build_layout(self):
-        # 1. Next-Gen Modern Sidebar (left)
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # 1. Navigation rail (left)
         self.sidebar = ctk.CTkFrame(
             self,
-            width=250,
-            corner_radius=18,
-            fg_color="#080c16",
-            border_width=1,
-            border_color="#1a2333"
+            width=236,
+            corner_radius=16,
+            fg_color=BG_SIDEBAR,
+            border_width=0
         )
         self.sidebar.pack_propagate(False)
-        self.sidebar.place(x=14, y=14, relheight=0.95)
+        self.sidebar.grid(row=0, column=0, sticky="nsw", padx=(12, 0), pady=12)
 
         # Brand header
         brand = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        brand.pack(fill="x", padx=16, pady=(18, 14))
+        brand.pack(fill="x", padx=18, pady=(18, 16))
 
         icon_png = os.path.join(BASE_DIR, "assets", "icon.png")
         if os.path.exists(icon_png):
             try:
                 img = Image.open(icon_png)
-                self.logo_ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(34, 34))
+                self.logo_ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(36, 36))
                 ctk.CTkLabel(brand, image=self.logo_ctk_img, text="").pack(side="left", padx=(0, 10))
             except Exception:
                 pass
@@ -1724,22 +1940,19 @@ class LunarixLauncherApp(ctk.CTk):
         b_text.pack(side="left")
         ctk.CTkLabel(
             b_text, text="LUNARIX",
-            font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-            text_color="#60a5fa"
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=26, weight=DISPLAY_WEIGHT),
+            text_color=TEXT_WHITE, height=28
         ).pack(anchor="w")
         ctk.CTkLabel(
-            b_text, text="CLIENT · 1.21.11",
-            font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
-            text_color="#38bdf8"
+            b_text, text="Client · 1.21.11",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color=TEXT_FAINT, height=14
         ).pack(anchor="w")
 
-        sep = ctk.CTkFrame(self.sidebar, height=1, fg_color="#1e3a5f")
-        sep.pack(fill="x", padx=14, pady=(0, 10))
-
-        # Load modern vector tab icons
+        # Load tab icons
         self.tab_icons = {}
         icons_dir = os.path.join(BASE_DIR, "assets", "tab_icons")
-        for t_id in ["home", "profile", "alts", "chat", "configs", "localcfg", "resourcepacks", "friends", "mods", "changelog", "settings"]:
+        for t_id in ["home", "profile", "alts", "chat", "configs", "localcfg", "resourcepacks", "friends", "mods", "download", "changelog", "settings"]:
             act_path = os.path.join(icons_dir, f"{t_id}_active.png")
             inact_path = os.path.join(icons_dir, f"{t_id}_inactive.png")
             if os.path.exists(act_path) and os.path.exists(inact_path):
@@ -1750,8 +1963,9 @@ class LunarixLauncherApp(ctk.CTk):
                     "inactive": ctk.CTkImage(light_image=inact_img, dark_image=inact_img, size=(18, 18))
                 }
 
-        # Navigation Buttons inside Scrollable Frame with Slider (Scrollbar)
+        # Navigation
         self.nav_btns = {}
+        self.nav_indicators = {}
         self.tab_defs = [
             ("home",          "tab_home",          self._show_home),
             ("profile",       "tab_profile",       self._show_profile),
@@ -1762,72 +1976,85 @@ class LunarixLauncherApp(ctk.CTk):
             ("resourcepacks", "tab_resourcepacks", self._show_resourcepacks),
             ("friends",       "tab_friends",       self._show_friends),
             ("mods",          "tab_mods",          self._show_mods),
+            ("download",      "tab_download",       self._show_download),
             ("changelog",     "tab_changelog",     self._show_changelog),
             ("settings",      "tab_settings",      self._show_settings),
         ]
 
-        self.sidebar_nav_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
-        self.sidebar_nav_scroll.pack(fill="both", expand=True, padx=4, pady=(0, 4))
-
-        for tab_id, lang_key, cmd in self.tab_defs:
-            icon_pair = self.tab_icons.get(tab_id)
-            init_icon = icon_pair["inactive"] if icon_pair else None
-            btn = ctk.CTkButton(
-                self.sidebar_nav_scroll,
-                text="   " + self.tr(lang_key),
-                image=init_icon,
-                compound="left",
-                font=ctk.CTkFont(family="Segoe UI Variable Text", size=13, weight="normal"),
-                fg_color="transparent",
-                text_color="#94a3b8",
-                hover_color="#151e2e",
-                anchor="w",
-                height=42,
-                corner_radius=10,
-                command=cmd
-            )
-            btn.pack(fill="x", padx=6, pady=2)
-            self.nav_btns[tab_id] = btn
-
-        # Bottom Supabase Account Info in Sidebar
+        # Bottom account block (packed before the nav so it always keeps its space)
         auth_box = ctk.CTkFrame(
             self.sidebar,
-            fg_color="#0b162c",
-            corner_radius=14,
-            border_width=1,
-            border_color="#1e293b"
+            fg_color="#151922",
+            corner_radius=12,
+            border_width=0
         )
-        auth_box.pack(side="bottom", fill="x", padx=10, pady=12)
+        auth_box.pack(side="bottom", fill="x", padx=12, pady=12)
 
         status_row = ctk.CTkFrame(auth_box, fg_color="transparent")
-        status_row.pack(fill="x", padx=10, pady=(8, 2))
+        status_row.pack(fill="x", padx=12, pady=(10, 6))
 
-        self.user_dot = ctk.CTkLabel(status_row, text="●", font=ctk.CTkFont(size=10), text_color="#22c55e" if self.is_authenticated else "#f59e0b", width=12)
-        self.user_dot.pack(side="left", padx=(0, 4))
+        self.user_dot = ctk.CTkLabel(status_row, text="●", font=ctk.CTkFont(size=10), text_color="#3ddc97" if self.is_authenticated else "#ffb547", width=12)
+        self.user_dot.pack(side="left", padx=(0, 6))
 
         display_name = self.auth_user.get("username", "Гість") if self.is_authenticated else "Гість"
         self.user_session_lbl = ctk.CTkLabel(
             status_row, text=display_name,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color="#f8fafc" if self.is_authenticated else TEXT_MUTED
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            text_color=TEXT_WHITE if self.is_authenticated else TEXT_MUTED
         )
         self.user_session_lbl.pack(side="left")
 
         self.btn_auth_logout = ctk.CTkButton(
             auth_box,
             text="Вийти" if self.is_authenticated else "Увійти в акаунт",
-            height=26,
-            font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-            fg_color="#142c54" if self.is_authenticated else ACCENT_BLUE,
-            hover_color="#1d3f78" if self.is_authenticated else ACCENT_BLUE_HOVER,
+            height=30,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color=BG_RAISED if self.is_authenticated else ACCENT_BLUE,
+            hover_color=BG_HOVER if self.is_authenticated else ACCENT_BLUE_HOVER,
+            text_color=TEXT_MUTED if self.is_authenticated else ACCENT_INK,
             corner_radius=8,
+            border_width=0,
+            border_color="#1e3254",
             command=lambda: self._on_logout() if self.is_authenticated else self._show_auth_modal()
         )
-        self.btn_auth_logout.pack(fill="x", padx=10, pady=(4, 8))
+        self.btn_auth_logout.pack(fill="x", padx=12, pady=(0, 12))
 
-        # 2. Main Content Glass Container (right)
+        self.sidebar_nav_scroll = ctk.CTkScrollableFrame(
+            self.sidebar, fg_color="transparent",
+            scrollbar_button_color=BG_SIDEBAR,
+            scrollbar_button_hover_color=BG_HOVER
+        )
+        self.sidebar_nav_scroll.pack(fill="both", expand=True, padx=2, pady=0)
+
+        for tab_id, lang_key, cmd in self.tab_defs:
+            icon_pair = self.tab_icons.get(tab_id)
+            init_icon = icon_pair["inactive"] if icon_pair else None
+            row = ctk.CTkFrame(self.sidebar_nav_scroll, fg_color="transparent", height=34)
+            row.pack(fill="x", padx=(0, 6), pady=1)
+            ind = ctk.CTkFrame(row, width=3, height=22, corner_radius=2, fg_color=BG_SIDEBAR)
+            ind.pack(side="left", padx=(0, 5))
+            btn = ctk.CTkButton(
+                row,
+                text="  " + self.tr(lang_key),
+                image=init_icon,
+                compound="left",
+                font=ctk.CTkFont(family="Segoe UI", size=13),
+                fg_color="transparent",
+                text_color=TEXT_MUTED,
+                hover_color="#161a23",
+                anchor="w",
+                height=32,
+                corner_radius=10,
+                border_width=0,
+                command=cmd
+            )
+            btn.pack(side="left", fill="x", expand=True)
+            self.nav_btns[tab_id] = btn
+            self.nav_indicators[tab_id] = ind
+
+        # 2. Main content (right)
         self.content_area = ctk.CTkFrame(self, fg_color="transparent")
-        self.content_area.place(x=286, y=14, relwidth=0.72, relheight=0.95)
+        self.content_area.grid(row=0, column=1, sticky="nsew", padx=(18, 16), pady=12)
         self.content_area.grid_columnconfigure(0, weight=1)
         self.content_area.grid_rowconfigure(0, weight=1)
 
@@ -1840,29 +2067,35 @@ class LunarixLauncherApp(ctk.CTk):
         self._init_resourcepacks_view()
         self._init_friends_view()
         self._init_mods_view()
+        self._init_download_view()
         self._init_changelog_view()
         self._init_settings_view()
 
     def _select_tab(self, tab_name):
+        self._current_tab_name = tab_name
         for t_id, btn in self.nav_btns.items():
             icon_pair = self.tab_icons.get(t_id)
+            ind = getattr(self, "nav_indicators", {}).get(t_id)
             if t_id == tab_name:
                 btn.configure(
-                    fg_color="#1d283a",
-                    text_color="#38bdf8",
+                    fg_color=ACCENT_TINT,
+                    hover_color=ACCENT_TINT,
+                    text_color=ACCENT_CYAN,
                     image=icon_pair["active"] if icon_pair else None,
-                    font=ctk.CTkFont(family="Segoe UI Variable Text", size=13, weight="bold"),
-                    border_width=1,
-                    border_color="#3b82f6"
+                    font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
                 )
+                if ind is not None:
+                    ind.configure(fg_color=ACCENT_BLUE)
             else:
                 btn.configure(
                     fg_color="transparent",
-                    text_color="#94a3b8",
+                    hover_color="#161a23",
+                    text_color=TEXT_MUTED,
                     image=icon_pair["inactive"] if icon_pair else None,
-                    font=ctk.CTkFont(family="Segoe UI Variable Text", size=13),
-                    border_width=0
+                    font=ctk.CTkFont(family="Segoe UI", size=13),
                 )
+                if ind is not None:
+                    ind.configure(fg_color=BG_SIDEBAR)
 
     # ══════════════════════════════════════════════════════════════════════════
     #  1. HOME VIEW
@@ -1870,46 +2103,26 @@ class LunarixLauncherApp(ctk.CTk):
     def _init_home_view(self):
         self.home_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
-        # ── TOP BAR (Banner Left + Alt Switcher Right) ──────────────────────────
-        top_bar = ctk.CTkFrame(
-            self.home_frame,
-            fg_color="#0e1524",
-            corner_radius=18,
-            border_width=1,
-            border_color="#1c2738"
-        )
+        # ── Top bar: page title left, account switcher + version right ──────────
+        top_bar = ctk.CTkFrame(self.home_frame, fg_color="transparent")
         top_bar.pack(fill="x", pady=(0, 14))
 
-        t_in = ctk.CTkFrame(top_bar, fg_color="transparent")
-        t_in.pack(fill="x", padx=20, pady=12)
-
-        h_left = ctk.CTkFrame(t_in, fg_color="transparent")
-        h_left.pack(side="left")
-
-        self.hero_t_lbl = ctk.CTkLabel(
-            h_left, text="LUNARIX CLIENT",
-            font=ctk.CTkFont(family="Segoe UI", size=22, weight="bold"),
-            text_color="#60a5fa"
+        self.home_title_lbl = ctk.CTkLabel(
+            top_bar, text=self.tr("tab_home").upper(),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT),
+            text_color=TEXT_WHITE
         )
-        self.hero_t_lbl.pack(anchor="w")
+        self.home_title_lbl.pack(side="left", anchor="s")
 
-        self.hero_sub_lbl = ctk.CTkLabel(
-            h_left, text="Minecraft 1.21.11 · Fabric Loader",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=TEXT_MUTED
-        )
-        self.hero_sub_lbl.pack(anchor="w", pady=(2, 0))
-
-        h_right = ctk.CTkFrame(t_in, fg_color="transparent")
+        h_right = ctk.CTkFrame(top_bar, fg_color="transparent")
         h_right.pack(side="right")
 
-        v_badge = ctk.CTkFrame(h_right, fg_color="transparent", corner_radius=10, border_width=1, border_color="#1e293b")
-        v_badge.pack(side="right", padx=(10, 0))
         ctk.CTkLabel(
-            v_badge, text=f"v{LAUNCHER_VERSION}",
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color=ACCENT_CYAN
-        ).pack(padx=12, pady=6)
+            h_right, text=f"v{LAUNCHER_VERSION}",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=TEXT_MUTED, fg_color=BG_GLASS_CARD, corner_radius=12,
+            width=72, height=48
+        ).pack(side="right", padx=(10, 0))
 
         self.alt_switcher = AltSwitcherWidget(
             h_right,
@@ -1918,61 +2131,85 @@ class LunarixLauncherApp(ctk.CTk):
         )
         self.alt_switcher.pack(side="right")
 
-        # ── CENTER ACTION CARD (Glassmorphism Deck) ────────────────────────────
-        act_card = ctk.CTkFrame(
+        # ── Hero card: artwork right, launch stack left ─────────────────────────
+        self.hero_card = ctk.CTkFrame(
             self.home_frame,
-            fg_color="#0e1524",
-            corner_radius=20,
-            border_width=1,
-            border_color="#1c2738"
+            fg_color=BG_GLASS_CARD,
+            corner_radius=18,
+            border_width=0
         )
-        act_card.pack(fill="both", expand=True)
+        self.hero_card.pack(fill="both", expand=True)
 
-        center_deck = ctk.CTkFrame(act_card, fg_color="transparent")
-        center_deck.pack(expand=True, pady=10)
+        self.hero_art_lbl = ctk.CTkLabel(self.hero_card, text="", fg_color="transparent")
+        self.hero_art_lbl.place(x=0, y=0, relwidth=1, relheight=1)
+        self._hero_art_size = (0, 0)
+        self._hero_art_job = None
+        self.hero_card.bind("<Configure>", self._on_hero_resize, add="+")
+
+        stack = ctk.CTkFrame(self.hero_card, fg_color="transparent")
+        stack.place(x=48, rely=0.5, anchor="w")
+
+        ctk.CTkLabel(
+            stack, text="PVP CLIENT  ·  1.21.11",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=ACCENT_CYAN, height=16
+        ).pack(anchor="w")
+
+        self.hero_t_lbl = ctk.CTkLabel(
+            stack, text="LUNARIX",
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=76, weight=DISPLAY_WEIGHT),
+            text_color=TEXT_WHITE, height=92
+        )
+        self.hero_t_lbl.pack(anchor="w", pady=(0, 0))
+
+        self.hero_sub_lbl = ctk.CTkLabel(
+            stack, text="Minecraft 1.21.11 · Fabric Loader",
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+            text_color=TEXT_MUTED, height=18
+        )
+        self.hero_sub_lbl.pack(anchor="w", pady=(0, 26))
 
         # Big Play Button
         self.home_main_btn = ctk.CTkButton(
-            center_deck,
+            stack,
             text=self.tr("btn_play"),
-            font=ctk.CTkFont(family="Segoe UI Variable Text", size=17, weight="bold"),
-            fg_color="#2563eb",
-            hover_color="#1d4ed8",
-            height=54,
-            width=340,
-            corner_radius=16,
-            border_width=1,
-            border_color="#3b82f6",
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=21, weight=DISPLAY_WEIGHT),
+            fg_color=ACCENT_BLUE,
+            hover_color=ACCENT_BLUE_HOVER,
+            text_color=ACCENT_INK,
+            text_color_disabled="#1d4a5a",
+            height=60,
+            width=360,
+            corner_radius=12,
+            border_width=0,
             command=self._on_home_main_btn_click
         )
-        self.home_main_btn.pack(pady=(0, 16))
+        self.home_main_btn.pack(anchor="w", pady=(0, 14))
 
-        # Progress bar container
-        prog_container = ctk.CTkFrame(center_deck, fg_color="transparent", width=360)
-        prog_container.pack(pady=(0, 4))
+        # Progress / status
+        prog_container = ctk.CTkFrame(stack, fg_color="transparent", width=360, height=58)
+        prog_container.pack(anchor="w")
         prog_container.pack_propagate(False)
 
-        # Status text row
         self.status_row = ctk.CTkFrame(prog_container, fg_color="transparent")
-        self.status_row.pack(fill="x", pady=(0, 4))
+        self.status_row.pack(fill="x", pady=(0, 2))
 
         self.status_stage_lbl = ctk.CTkLabel(
             self.status_row, text="",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=TEXT_MUTED, anchor="w"
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=TEXT_MUTED, anchor="w", justify="left", wraplength=300
         )
         self.status_stage_lbl.pack(side="left")
 
         self.status_pct_lbl = ctk.CTkLabel(
             self.status_row, text="",
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color=ACCENT_CYAN, anchor="e"
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=ACCENT_CYAN, anchor="e", height=18
         )
         self.status_pct_lbl.pack(side="right")
 
-        # Shimmer Progress Bar
         self.glass_progress = GlassProgressBar(prog_container, width=360)
-        self.glass_progress.pack()
+        self.glass_progress.pack(side="bottom", anchor="w")
 
         class _ProgressShim:
             def __init__(s): pass
@@ -1982,6 +2219,228 @@ class LunarixLauncherApp(ctk.CTk):
                 except Exception:
                     pass
         self.progress_bar = _ProgressShim()
+
+    def _on_hero_resize(self, event=None):
+        try:
+            w, h = self.hero_card.winfo_width(), self.hero_card.winfo_height()
+        except Exception:
+            return
+        if w < 50 or h < 50 or (w, h) == self._hero_art_size:
+            return
+        if self._hero_art_job is not None:
+            try:
+                self.after_cancel(self._hero_art_job)
+            except Exception:
+                pass
+        self._hero_art_job = self.after(120, self._render_hero_art)
+
+    def _render_hero_art(self):
+        self._hero_art_job = None
+        try:
+            w, h = self.hero_card.winfo_width(), self.hero_card.winfo_height()
+            if w < 50 or h < 50:
+                return
+            try:
+                sc = ctk.ScalingTracker.get_widget_scaling(self.hero_card) or 1.0
+            except Exception:
+                sc = 1.0
+            img = render_hero_art(w, h, radius=int(18 * sc))
+            self._hero_art_img = ctk.CTkImage(light_image=img, dark_image=img, size=(int(w / sc), int(h / sc)))
+            self.hero_art_lbl.configure(image=self._hero_art_img)
+            self._hero_art_size = (w, h)
+        except Exception as e:
+            print(f"[Hero art] {e}")
+
+    def _init_download_view(self):
+        """2.2's standalone JAR installers, using the shared Night Arena UI."""
+        self.download_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
+        self.download_busy = False
+        self.download_title_lbl = ctk.CTkLabel(
+            self.download_frame, text=self.tr("tab_download").upper(),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT),
+            text_color=TEXT_WHITE
+        )
+        self.download_title_lbl.pack(anchor="w", pady=(0, 4))
+        ctk.CTkLabel(
+            self.download_frame,
+            text="Lunarix для вашого Minecraft · 1.21.11",
+            font=ui_font(size=13), text_color=TEXT_MUTED
+        ).pack(anchor="w", pady=(0, 22))
+
+        path_card = ctk.CTkFrame(
+            self.download_frame, fg_color=BG_GLASS_CARD,
+            corner_radius=16, border_width=0
+        )
+        path_card.pack(fill="x", pady=(0, 16))
+        ctk.CTkLabel(
+            path_card, text="Папка Minecraft",
+            font=ui_font(size=13, weight="bold"), text_color=TEXT_WHITE
+        ).pack(anchor="w", padx=20, pady=(16, 8))
+
+        path_row = ctk.CTkFrame(path_card, fg_color="transparent")
+        path_row.pack(fill="x", padx=20, pady=(0, 18))
+        appdata = os.environ.get("APPDATA", os.path.expanduser("~"))
+        self.download_path_var = ctk.StringVar(value=os.path.join(appdata, ".minecraft"))
+        self.download_path_entry = ctk.CTkEntry(
+            path_row, textvariable=self.download_path_var, height=40,
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS,
+            text_color=TEXT_WHITE, font=ui_font(size=12), corner_radius=10
+        )
+        self.download_path_entry.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        self.download_browse_btn = ctk.CTkButton(
+            path_row, text="Обрати папку…", width=140, height=40,
+            fg_color=BG_RAISED, hover_color=BG_HOVER,
+            text_color=TEXT_WHITE, font=ui_font(size=12),
+            corner_radius=10, command=self._browse_download_dir
+        )
+        self.download_browse_btn.pack(side="right")
+
+        variants = ctk.CTkFrame(self.download_frame, fg_color="transparent")
+        variants.pack(fill="x", pady=(0, 16))
+        variants.grid_columnconfigure((0, 1), weight=1, uniform="download_variant")
+
+        def variant(column, title, description, folder, label, is_laby):
+            card = ctk.CTkFrame(
+                variants, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0
+            )
+            card.grid(row=0, column=column, sticky="nsew",
+                      padx=(0, 8) if column == 0 else (8, 0))
+            ctk.CTkLabel(
+                card, text=title,
+                font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT),
+                text_color=TEXT_WHITE
+            ).pack(anchor="w", padx=20, pady=(18, 4))
+            ctk.CTkLabel(
+                card, text=description, font=ui_font(size=12),
+                text_color=TEXT_MUTED, justify="left"
+            ).pack(anchor="w", padx=20, pady=(0, 12))
+            ctk.CTkLabel(
+                card, text=folder, font=mono_font(size=11),
+                text_color=TEXT_MUTED, anchor="w", justify="left"
+            ).pack(fill="x", padx=20, pady=(0, 18))
+            btn = ctk.CTkButton(
+                card, text=label, height=44, corner_radius=10,
+                font=ui_font(size=13, weight="bold"),
+                fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
+                text_color=ACCENT_INK, text_color_disabled=TEXT_FAINT,
+                command=lambda: self._start_mod_download(is_laby)
+            )
+            btn.pack(fill="x", padx=20, pady=(0, 20))
+            return btn
+
+        self.download_laby_btn = variant(
+            0, "LABYMOD", "Для Minecraft із LabyMod Neo.",
+            "labymod-neo/fabric/1.21.11/mods", "Завантажити для LabyMod", True
+        )
+        self.download_normal_btn = variant(
+            1, "FABRIC", "Звичайна версія Lunarix Client.",
+            "mods/", "Завантажити звичайну версію", False
+        )
+
+        status_card = ctk.CTkFrame(
+            self.download_frame, fg_color=BG_GLASS_CARD,
+            corner_radius=16, border_width=0
+        )
+        status_card.pack(fill="x")
+        self.download_status_var = ctk.StringVar(value="Готово до завантаження")
+        self.download_status_lbl = ctk.CTkLabel(
+            status_card, textvariable=self.download_status_var,
+            font=ui_font(size=12), text_color=TEXT_MUTED,
+            justify="left", anchor="w", wraplength=650
+        )
+        self.download_status_lbl.pack(fill="x", padx=20, pady=(16, 10))
+        status_card.bind(
+            "<Configure>",
+            lambda e: self.download_status_lbl.configure(wraplength=max(200, e.width - 40)),
+            add="+"
+        )
+        self.download_progress = ctk.CTkProgressBar(
+            status_card, height=8, progress_color=ACCENT_BLUE, fg_color=BG_HOVER
+        )
+        self.download_progress.set(0)
+        self.download_progress.pack(fill="x", padx=20, pady=(0, 20))
+
+    def _browse_download_dir(self):
+        chosen = filedialog.askdirectory(
+            initialdir=self.download_path_var.get() or os.path.expanduser("~")
+        )
+        if chosen:
+            self.download_path_var.set(chosen)
+
+    def _set_mod_download_busy(self, busy):
+        self.download_busy = busy
+        state = "disabled" if busy else "normal"
+        for widget in (self.download_laby_btn, self.download_normal_btn,
+                       self.download_path_entry, self.download_browse_btn):
+            widget.configure(state=state)
+
+    def _start_mod_download(self, is_laby):
+        """Preserve 2.2's release assets and destinations; never launch the game."""
+        if self.download_busy:
+            return
+        mc_dir = self.download_path_var.get().strip()
+        if not mc_dir:
+            messagebox.showerror("Помилка", "Вкажіть шлях до папки Minecraft.")
+            return
+        if is_laby:
+            target_dir = os.path.join(mc_dir, "labymod-neo", "fabric", "1.21.11", "mods")
+            jar_name = "Lunarix-LabyMod-1.21.11.jar"
+            old_name = "Lunarix-Client-v1.2.1.jar"
+        else:
+            target_dir = os.path.join(mc_dir, "mods")
+            jar_name = "Lunarix-Client-v1.2.1.jar"
+            old_name = "Lunarix-LabyMod-1.21.11.jar"
+        url = f"https://github.com/SoSohik/lunarix-client/releases/download/v2.2/{jar_name}"
+        self._set_mod_download_busy(True)
+        self.download_status_var.set(f"Завантаження {jar_name}…")
+        self.download_progress.set(0.05)
+
+        def worker():
+            tmp_path = os.path.join(target_dir, jar_name + ".tmp")
+            try:
+                import urllib.request
+                os.makedirs(target_dir, exist_ok=True)
+                req = urllib.request.Request(url, headers={"User-Agent": f"LunarixLauncher/{LAUNCHER_VERSION}"})
+                with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as f:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    done = 0
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            p = min(1.0, done / total)
+                            self.after(0, lambda v=p: self.download_progress.set(v))
+                out_path = os.path.join(target_dir, jar_name)
+                os.replace(tmp_path, out_path)
+                # Keep the existing client intact until its replacement is downloaded.
+                old_path = os.path.join(target_dir, old_name)
+                if os.path.exists(old_path):
+                    os.remove(old_path)
+
+                def complete():
+                    self.download_progress.set(1)
+                    self.download_status_var.set(f"Встановлено в {out_path}")
+                    self._set_mod_download_busy(False)
+                    messagebox.showinfo("Готово", f"{jar_name} успішно встановлено в:\n{target_dir}")
+                self.after(0, complete)
+            except Exception as ex:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
+
+                def failed(error=ex):
+                    self.download_progress.set(0)
+                    self.download_status_var.set(f"Помилка: {error}")
+                    self._set_mod_download_busy(False)
+                    messagebox.showerror("Помилка завантаження", str(error))
+                self.after(0, failed)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_alt_changed(self, username):
         self.config_data["username"] = username
@@ -1994,15 +2453,15 @@ class LunarixLauncherApp(ctk.CTk):
         self.alts_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
         # Header banner
-        header = ctk.CTkFrame(self.alts_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        header = ctk.CTkFrame(self.alts_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         header.pack(fill="x", pady=(0, 10))
 
         h_left = ctk.CTkFrame(header, fg_color="transparent")
         h_left.pack(side="left", padx=16, pady=10)
         ctk.CTkLabel(
             h_left, text="Альт Менеджер (Керування акаунтами)",
-            font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-            text_color="#60a5fa"
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=24, weight=DISPLAY_WEIGHT),
+            text_color="#dfe5ee"
         ).pack(anchor="w")
         ctk.CTkLabel(
             h_left, text="Керування акаунтами та швидке перемикання для клієнта і гри",
@@ -2018,17 +2477,17 @@ class LunarixLauncherApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
             command=self._show_add_alt_modal
-        )
+        , text_color=ACCENT_INK)
         btn_add.pack(side="right")
 
         # Active Account Status Card
-        self.alts_active_card = ctk.CTkFrame(self.alts_frame, fg_color="#0b162c", corner_radius=16, border_width=1, border_color="#2563eb")
+        self.alts_active_card = ctk.CTkFrame(self.alts_frame, fg_color="#12151c", corner_radius=16, border_width=0, border_color="#3dd6ff")
         self.alts_active_card.pack(fill="x", pady=(0, 10))
 
         self.alts_active_inner = ctk.CTkFrame(self.alts_active_card, fg_color="transparent")
         self.alts_active_inner.pack(fill="x", padx=16, pady=12)
 
-        self.alts_active_avatar_lbl = ctk.CTkLabel(self.alts_active_inner, text="", width=48, height=48)
+        self.alts_active_avatar_lbl = ctk.CTkLabel(self.alts_active_inner, text="", width=44, height=44)
         self.alts_active_avatar_lbl.pack(side="left", padx=(0, 14))
 
         act_col = ctk.CTkFrame(self.alts_active_inner, fg_color="transparent")
@@ -2037,14 +2496,14 @@ class LunarixLauncherApp(ctk.CTk):
         self.alts_active_title_lbl = ctk.CTkLabel(
             act_col, text="Активний акаунт: Player",
             font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-            text_color="#f8fafc"
+            text_color="#ecf0f6"
         )
         self.alts_active_title_lbl.pack(anchor="w")
 
         self.alts_active_desc_lbl = ctk.CTkLabel(
             act_col, text="Цей акаунт зараз активний у софті Lunarix Client та готовий до запуску гри.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#38bdf8"
+            text_color="#6fe3ff"
         )
         self.alts_active_desc_lbl.pack(anchor="w", pady=(2, 0))
 
@@ -2052,16 +2511,20 @@ class LunarixLauncherApp(ctk.CTk):
         self.alts_scroll = ctk.CTkScrollableFrame(self.alts_frame, fg_color="transparent")
         self.alts_scroll.pack(fill="both", expand=True)
 
-    def _load_alts_view(self):
-        for w in self.alts_scroll.winfo_children():
-            w.destroy()
-
+    def _load_alts_view(self, force=False):
         current_username = self.config_data.get("username", "Player")
         self.alts_active_title_lbl.configure(text=f"Активний акаунт: {current_username}")
 
+        # Якщо вже відрендерено список і не force, не перебудовуємо UI наново
+        if not force and len(self.alts_scroll.winfo_children()) > 0:
+            return
+
+        for w in self.alts_scroll.winfo_children():
+            w.destroy()
+
         def _load_act_avatar():
-            img = fetch_skin_head(current_username, size=48)
-            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(48, 48))
+            img = fetch_skin_head(current_username, size=44)
+            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(44, 44))
             try:
                 self.after(0, lambda: self.alts_active_avatar_lbl.configure(image=ctk_img))
             except Exception:
@@ -2077,12 +2540,12 @@ class LunarixLauncherApp(ctk.CTk):
             is_cur = (alt_name == current_username)
             card = ctk.CTkFrame(
                 self.alts_scroll,
-                fg_color="#0e1f38" if is_cur else "#0b162c",
+                fg_color="#1a1e28" if is_cur else "#12151c",
                 corner_radius=14,
-                border_width=1,
-                border_color="#1e293b" if is_cur else "#1e3a5f"
+                border_width=0,
+                border_color="#232936" if is_cur else "#232936"
             )
-            card.pack(fill="x", pady=4, padx=4)
+            card.pack(fill="x", pady=4, padx=2)
 
             c_in = ctk.CTkFrame(card, fg_color="transparent")
             c_in.pack(fill="x", padx=14, pady=10)
@@ -2105,14 +2568,14 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 col, text=alt_name,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#60a5fa" if is_cur else "#f8fafc"
+                text_color="#dfe5ee" if is_cur else "#ecf0f6"
             ).pack(anchor="w")
 
-            sub_txt = "🟢 Поточний вибраний акаунт" if is_cur else "Offline / Збережений акаунт"
+            sub_txt = "🟢 Поточний вибраний акаунт" if is_cur else "Локальний збережений акаунт"
             ctk.CTkLabel(
                 col, text=sub_txt,
                 font=ctk.CTkFont(family="Segoe UI", size=10),
-                text_color="#38bdf8" if is_cur else TEXT_MUTED
+                text_color="#6fe3ff" if is_cur else TEXT_MUTED
             ).pack(anchor="w")
 
             btn_row = ctk.CTkFrame(c_in, fg_color="transparent")
@@ -2122,17 +2585,17 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     btn_row, text="✔ Обрати",
                     height=30, width=90,
-                    font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+                    font=ui_font(size=11, weight="bold"),
                     fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
                     command=lambda u=alt_name: self._switch_alt_account(u)
-                ).pack(side="left", padx=(0, 6))
+                , text_color=ACCENT_INK).pack(side="left", padx=(0, 6))
 
             if len(alts) > 1 and not is_cur:
                 ctk.CTkButton(
                     btn_row, text="🗑",
                     height=30, width=36,
                     font=ctk.CTkFont(size=12),
-                    fg_color="#1e293b", hover_color="#ef4444", text_color="#f87171", corner_radius=8,
+                    fg_color="#1a1e28", hover_color="#c93a40", text_color="#ff7a85", corner_radius=8,
                     command=lambda u=alt_name: self._delete_alt_account(u)
                 ).pack(side="left")
 
@@ -2141,7 +2604,7 @@ class LunarixLauncherApp(ctk.CTk):
         save_config(self.config_data)
         self.alt_switcher.set_username(username)
         self._refresh_game_state()
-        self._load_alts_view()
+        self._load_alts_view(force=True)
         messagebox.showinfo("Альт Менеджер", f"Акаунт «{username}» успішно обрано для запуску гри!")
 
     def _delete_alt_account(self, username):
@@ -2149,13 +2612,13 @@ class LunarixLauncherApp(ctk.CTk):
         if username in alts:
             alts.remove(username)
             save_alts(alts)
-            self._load_alts_view()
+            self._load_alts_view(force=True)
 
     def _show_add_alt_modal(self):
         popup = ctk.CTkToplevel(self)
         popup.title("Додати акаунт")
         popup.geometry("380x200")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -2164,10 +2627,10 @@ class LunarixLauncherApp(ctk.CTk):
         py = self.winfo_y() + (self.winfo_height() - 200) // 2
         popup.geometry(f"+{px}+{py}")
 
-        ctk.CTkLabel(popup, text="ДОДАТИ НОВИЙ АКАУНТ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#60a5fa").pack(pady=(18, 4))
+        ctk.CTkLabel(popup, text="ДОДАТИ НОВИЙ АКАУНТ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#dfe5ee").pack(pady=(18, 4))
         ctk.CTkLabel(popup, text="Введіть нікнейм для гри та синхронізації", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED).pack(pady=(0, 12))
 
-        entry = ctk.CTkEntry(popup, height=36, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Нікнейм гравця", corner_radius=10, fg_color="#040914", border_color="#1e293b")
+        entry = ctk.CTkEntry(popup, height=36, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Нікнейм гравця", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
         entry.pack(fill="x", padx=24, pady=(0, 14))
         entry.focus()
 
@@ -2181,10 +2644,10 @@ class LunarixLauncherApp(ctk.CTk):
                 alts.append(name)
                 save_alts(alts)
             popup.destroy()
-            self._load_alts_view()
+            self._load_alts_view(force=True)
 
         entry.bind("<Return>", lambda e: _add())
-        ctk.CTkButton(popup, text="ДОДАТИ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_add).pack(fill="x", padx=24)
+        ctk.CTkButton(popup, text="ДОДАТИ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_add, text_color=ACCENT_INK).pack(fill="x", padx=24)
 
     # ══════════════════════════════════════════════════════════════════════════
     #  1.6 GLOBAL CHAT VIEW
@@ -2192,62 +2655,69 @@ class LunarixLauncherApp(ctk.CTk):
     def _init_chat_view(self):
         self.chat_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
-        top = ctk.CTkFrame(self.chat_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        top = ctk.CTkFrame(self.chat_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         top.pack(fill="x", pady=(0, 10))
 
         t_left = ctk.CTkFrame(top, fg_color="transparent")
         t_left.pack(side="left", padx=16, pady=10)
         ctk.CTkLabel(
             t_left, text="Глобальний Чат Lunarix",
-            font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-            text_color="#60a5fa"
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=24, weight=DISPLAY_WEIGHT),
+            text_color="#dfe5ee"
         ).pack(anchor="w")
         ctk.CTkLabel(
             t_left, text="Онлайн спілкування між усіма користувачами Lunarix Client",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
+            font=ui_font(size=11),
             text_color=TEXT_MUTED
         ).pack(anchor="w")
 
         btn_refresh = ctk.CTkButton(
             top, text="🔄 Оновити",
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color="#0b162c", hover_color="#162e54", corner_radius=10,
-            border_width=1, border_color="#1e293b", width=100, height=34,
-            command=self._load_chat_view
+            fg_color="#12151c", hover_color="#1a1e28", corner_radius=10,
+            border_width=0, border_color="#232936", width=100, height=34,
+            command=lambda: self._load_chat_view(force=True)
         )
         btn_refresh.pack(side="right", padx=16, pady=10)
 
         self.chat_scroll = ctk.CTkScrollableFrame(self.chat_frame, fg_color="transparent")
         self.chat_scroll.pack(fill="both", expand=True, pady=(0, 10))
 
-        bar = ctk.CTkFrame(self.chat_frame, fg_color="#0b162c", corner_radius=14, border_width=1, border_color="#1e293b")
+        bar = ctk.CTkFrame(self.chat_frame, fg_color="#12151c", corner_radius=14, border_width=0, border_color="#232936")
         bar.pack(fill="x", pady=(0, 2))
 
         self.chat_entry = ctk.CTkEntry(
-            bar, height=40, font=ctk.CTkFont(family="Segoe UI", size=12),
+            bar, height=38, font=ui_font(size=12),
             placeholder_text="Напишіть повідомлення в глобальний чат... (Enter для надсилання)",
-            fg_color="#040914", border_color="#1e293b", corner_radius=10
+            fg_color="#0c0f14", border_color="#232936", corner_radius=10
         )
         self.chat_entry.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=8)
         self.chat_entry.bind("<Return>", lambda e: self._on_send_chat_message())
 
         self.btn_chat_send = ctk.CTkButton(
             bar, text="Надіслати ➤",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ui_font(size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
-            height=40, width=120,
+            height=38, width=120,
             command=self._on_send_chat_message
-        )
+        , text_color=ACCENT_INK)
         self.btn_chat_send.pack(side="right", padx=(0, 10), pady=8)
 
         self._chat_polling_job = None
 
-    def _load_chat_view(self):
+    def _load_chat_view(self, force=False):
+        if not force and self._chat_view_loaded and len(self.chat_scroll.winfo_children()) > 0:
+            return
+
+        for w in self.chat_scroll.winfo_children():
+            w.destroy()
+
         loading = ctk.CTkLabel(self.chat_scroll, text="Завантаження чату...", font=ctk.CTkFont(family="Segoe UI", size=12), text_color=TEXT_MUTED)
         loading.pack(pady=20)
 
         def worker():
             ok, msgs = fetch_global_chat_messages(limit=50)
+            self._chat_view_loaded = True
             self.after(0, lambda: self._render_chat_messages(ok, msgs, loading))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2274,15 +2744,15 @@ class LunarixLauncherApp(ctk.CTk):
 
             card = ctk.CTkFrame(
                 self.chat_scroll,
-                fg_color="#0e1f38" if is_me else "#0b162c",
+                fg_color="#1a1e28" if is_me else "#12151c",
                 corner_radius=12,
-                border_width=1,
-                border_color="#2563eb" if is_me else "#142442"
+                border_width=0,
+                border_color="#3dd6ff" if is_me else "#142442"
             )
-            card.pack(fill="x", pady=3, padx=4)
+            card.pack(fill="x", pady=3, padx=2)
 
             row = ctk.CTkFrame(card, fg_color="transparent")
-            row.pack(fill="x", padx=10, pady=8)
+            row.pack(fill="x", padx=12, pady=8)
 
             head_lbl = ctk.CTkLabel(row, text="", width=28, height=28)
             head_lbl.pack(side="left", padx=(0, 10))
@@ -2302,25 +2772,25 @@ class LunarixLauncherApp(ctk.CTk):
             meta_row = ctk.CTkFrame(body, fg_color="transparent")
             meta_row.pack(fill="x")
 
-            auth_color = "#38bdf8" if is_me else "#60a5fa"
+            auth_color = "#3dd6ff" if is_me else "#dfe5ee"
             auth_suffix = " (Ви)" if is_me else ""
             ctk.CTkLabel(
                 meta_row, text=f"{author}{auth_suffix}",
-                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                font=ui_font(size=12, weight="bold"),
                 text_color=auth_color
             ).pack(side="left")
 
             t_str = m.get("created_at", "")[:16].replace("T", " ")
             ctk.CTkLabel(
                 meta_row, text=t_str,
-                font=ctk.CTkFont(family="Segoe UI", size=9),
+                font=mono_font(size=10),
                 text_color=TEXT_MUTED
             ).pack(side="right")
 
             ctk.CTkLabel(
                 body, text=text,
                 font=ctk.CTkFont(family="Segoe UI", size=12),
-                text_color="#f8fafc", wraplength=600, justify="left"
+                text_color="#ecf0f6", wraplength=600, justify="left"
             ).pack(anchor="w", pady=(2, 0))
 
     def _on_send_chat_message(self):
@@ -2334,7 +2804,7 @@ class LunarixLauncherApp(ctk.CTk):
         def worker():
             send_global_chat_message(my_user, msg)
             self.after(0, lambda: self.btn_chat_send.configure(state="normal", text="Надіслати ➤"))
-            self.after(0, self._load_chat_view)
+            self.after(0, lambda: self._load_chat_view(force=True))
         threading.Thread(target=worker, daemon=True).start()
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -2344,44 +2814,45 @@ class LunarixLauncherApp(ctk.CTk):
         self.mods_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
         self.mods_locked_card = ctk.CTkFrame(
-            self.mods_frame, fg_color="transparent",
-            corner_radius=20, border_width=1, border_color="#1e293b"
+            self.mods_frame, fg_color=BG_GLASS_CARD,
+            corner_radius=20, border_width=0, border_color="#232936"
         )
         l_in = ctk.CTkFrame(self.mods_locked_card, fg_color="transparent")
         l_in.pack(expand=True, padx=30, pady=40)
 
-        ctk.CTkLabel(l_in, text="🔒", font=ctk.CTkFont(size=36)).pack(pady=(0, 6))
+        ctk.CTkLabel(l_in, text="🛡️", font=ctk.CTkFont(size=36)).pack(pady=(0, 6))
         self.lock_title_lbl = ctk.CTkLabel(
             l_in, text=self.tr("mods_locked_title"),
-            font=ctk.CTkFont(family="Segoe UI", size=18, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=22, weight=DISPLAY_WEIGHT),
             text_color=TEXT_WHITE
         )
         self.lock_title_lbl.pack(pady=(0, 6))
 
         self.lock_desc_lbl = ctk.CTkLabel(
             l_in, text=self.tr("mods_locked_desc"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=TEXT_MUTED, justify="center"
+            font=ui_font(size=12),
+            text_color="#94a3b8", justify="center"
         )
         self.lock_desc_lbl.pack(pady=(0, 16))
 
         self.lock_btn = ctk.CTkButton(
             l_in, text=self.tr("btn_go_home"),
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ui_font(size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
             height=36, corner_radius=12, command=self._show_home
-        )
+        , text_color=ACCENT_INK)
         self.lock_btn.pack()
 
         self.mods_unlocked_container = ctk.CTkFrame(self.mods_frame, fg_color="transparent")
 
         self.mods_tabview = ctk.CTkTabview(
             self.mods_unlocked_container,
-            fg_color="#081020",
-            segmented_button_selected_color=ACCENT_BLUE,
-            segmented_button_selected_hover_color=ACCENT_BLUE_HOVER,
+            fg_color="#0c0f14",
+            segmented_button_selected_color=SEG_SELECTED,
+            segmented_button_selected_hover_color=SEG_SELECTED_HOVER,
             segmented_button_unselected_color=BG_GLASS_INNER,
-            corner_radius=18
+            corner_radius=18,
+            command=self._on_mods_subtab_changed
         )
         self.mods_tabview.pack(fill="both", expand=True)
 
@@ -2399,14 +2870,14 @@ class LunarixLauncherApp(ctk.CTk):
 
         self.btn_open_folder = ctk.CTkButton(
             inst_top, text=self.tr("btn_open_folder"), width=120, height=28,
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._open_mods_folder
         )
         self.btn_open_folder.pack(side="right", padx=(6, 0))
 
         self.btn_refresh_list = ctk.CTkButton(
             inst_top, text=self.tr("btn_refresh_list"), width=90, height=28,
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._refresh_installed_mods_list
         )
         self.btn_refresh_list.pack(side="right")
@@ -2422,18 +2893,18 @@ class LunarixLauncherApp(ctk.CTk):
         self.mr_search_entry = ctk.CTkEntry(
             mr_top,
             placeholder_text=self.tr("search_placeholder"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=34, corner_radius=10
+            font=ui_font(size=12),
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=36, corner_radius=10
         )
         self.mr_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.mr_search_entry.bind("<Return>", lambda e: self._on_modrinth_search_submit())
 
         self.btn_mr_search = ctk.CTkButton(
-            mr_top, text=self.tr("btn_search"), width=85, height=34,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            mr_top, text=self.tr("btn_search"), width=90, height=36,
+            font=ui_font(size=11, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
             corner_radius=10, command=self._on_modrinth_search_submit
-        )
+        , text_color=ACCENT_INK)
         self.btn_mr_search.pack(side="right")
 
         self.modrinth_scroll = ctk.CTkScrollableFrame(
@@ -2447,21 +2918,21 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_page_prev = ctk.CTkButton(
             self.mr_pag_bar, text=self.tr("page_prev"), width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_page_prev
         )
         self.btn_page_prev.pack(side="left")
 
         self.lbl_page_info = ctk.CTkLabel(
             self.mr_pag_bar, text="Сторінка 1 з 1",
-            font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED
+            font=ui_font(size=11), text_color="#94a3b8"
         )
         self.lbl_page_info.pack(side="left", expand=True)
 
         self.btn_page_next = ctk.CTkButton(
             self.mr_pag_bar, text=self.tr("page_next"), width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_page_next
         )
         self.btn_page_next.pack(side="right")
@@ -2473,18 +2944,18 @@ class LunarixLauncherApp(ctk.CTk):
         self.cf_search_entry = ctk.CTkEntry(
             cf_top,
             placeholder_text="🔍 Пошук модів на CurseForge...",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=34, corner_radius=10
+            font=ui_font(size=12),
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=36, corner_radius=10
         )
         self.cf_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.cf_search_entry.bind("<Return>", lambda e: self._on_curseforge_mods_search_submit())
 
         self.btn_cf_search = ctk.CTkButton(
-            cf_top, text=self.tr("btn_search"), width=85, height=34,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            cf_top, text=self.tr("btn_search"), width=90, height=36,
+            font=ui_font(size=11, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
             corner_radius=10, command=self._on_curseforge_mods_search_submit
-        )
+        , text_color=ACCENT_INK)
         self.btn_cf_search.pack(side="right")
 
         self.curseforge_scroll = ctk.CTkScrollableFrame(
@@ -2498,7 +2969,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_cf_page_prev = ctk.CTkButton(
             self.cf_pag_bar, text=self.tr("page_prev"), width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_cf_page_prev
         )
         self.btn_cf_page_prev.pack(side="left")
@@ -2512,7 +2983,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_cf_page_next = ctk.CTkButton(
             self.cf_pag_bar, text=self.tr("page_next"), width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_cf_page_next
         )
         self.btn_cf_page_next.pack(side="right")
@@ -2524,34 +2995,34 @@ class LunarixLauncherApp(ctk.CTk):
         self.configs_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
         # Top Control Bar (Search by code + Publish)
-        bar = ctk.CTkFrame(self.configs_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        bar = ctk.CTkFrame(self.configs_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         bar.pack(fill="x", pady=(0, 10))
 
         bar_inner = ctk.CTkFrame(bar, fg_color="transparent")
-        bar_inner.pack(fill="x", padx=12, pady=10)
+        bar_inner.pack(fill="x", padx=14, pady=10)
 
         # Code search entry
         self.cfg_code_entry = ctk.CTkEntry(
-            bar_inner, height=36, width=170,
+            bar_inner, height=36, width=180,
             placeholder_text="Код конфігу (6 симв.)",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
+            font=mono_font(size=12),
             fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, corner_radius=10
         )
         self.cfg_code_entry.pack(side="left", padx=(0, 8))
 
         btn_fetch = ctk.CTkButton(
             bar_inner, text="Знайти", width=80, height=36,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ui_font(size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
             command=self._find_cloud_config_by_code
-        )
+        , text_color=ACCENT_INK)
         btn_fetch.pack(side="left", padx=(0, 8))
 
         btn_refresh = ctk.CTkButton(
             bar_inner, text="Оновити", width=80, height=36,
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
-            command=self._load_cloud_configs
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
+            command=lambda: self._load_cloud_configs(force=True)
         )
         btn_refresh.pack(side="left", padx=(0, 8))
 
@@ -2559,7 +3030,7 @@ class LunarixLauncherApp(ctk.CTk):
         btn_publish = ctk.CTkButton(
             bar_inner, text="☁ Опублікувати", width=140, height=36,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color="#059669", hover_color="#10b981", corner_radius=10,
+            fg_color="#188a5c", hover_color="#1fa36e", corner_radius=10,
             command=self._publish_config_dialog
         )
         btn_publish.pack(side="right")
@@ -2568,15 +3039,19 @@ class LunarixLauncherApp(ctk.CTk):
         self.configs_scroll = ctk.CTkScrollableFrame(self.configs_frame, fg_color="transparent")
         self.configs_scroll.pack(fill="both", expand=True)
 
-    def _load_cloud_configs(self):
+    def _load_cloud_configs(self, force=False):
+        if not force and self._cloud_configs_loaded and len(self.configs_scroll.winfo_children()) > 0:
+            return
+
         for w in self.configs_scroll.winfo_children():
             w.destroy()
 
-        loading = ctk.CTkLabel(self.configs_scroll, text="Завантаження хмарних конфігів...", font=ctk.CTkFont(family="Segoe UI", size=13))
+        loading = ctk.CTkLabel(self.configs_scroll, text="Завантаження хмарних конфігів...", font=ui_font(size=13), text_color=TEXT_MUTED)
         loading.pack(pady=30)
 
         def worker():
             ok, configs = list_cloud_configs()
+            self._cloud_configs_loaded = True
             self.after(0, lambda: self._render_cloud_configs(ok, configs, loading))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -2584,7 +3059,7 @@ class LunarixLauncherApp(ctk.CTk):
     def _render_cloud_configs(self, ok, configs, loading_lbl):
         loading_lbl.destroy()
         if not ok or not configs:
-            ctk.CTkLabel(self.configs_scroll, text="Хмарні конфіги відсутні або помилка з'єднання", font=ctk.CTkFont(family="Segoe UI", size=13)).pack(pady=30)
+            ctk.CTkLabel(self.configs_scroll, text="Хмарні конфіги відсутні або помилка з'єднання", font=ui_font(size=13), text_color=TEXT_MUTED).pack(pady=30)
             return
 
         current_user = self.auth_user.get("username", "") if self.auth_user else self.alt_switcher.get_username()
@@ -2597,7 +3072,7 @@ class LunarixLauncherApp(ctk.CTk):
             c_dls = item.get("downloads", 0)
             content = item.get("content", {})
 
-            card = ctk.CTkFrame(self.configs_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.configs_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=5)
 
             top = ctk.CTkFrame(card, fg_color="transparent")
@@ -2607,7 +3082,7 @@ class LunarixLauncherApp(ctk.CTk):
             code_badge = ctk.CTkLabel(
                 top, text=f" {c_id} ",
                 font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
-                fg_color="#1e293b", text_color="#38bdf8", corner_radius=6
+                fg_color="#1a1e28", text_color="#6fe3ff", corner_radius=6
             )
             code_badge.pack(side="left", padx=(0, 10))
 
@@ -2617,7 +3092,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 title_box, text=c_name,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(anchor="w")
 
             author_str = f"Автор: {c_author}"
@@ -2627,14 +3102,14 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkLabel(
                 title_box, text=author_str,
-                font=ctk.CTkFont(family="Segoe UI", size=10),
+                font=ui_font(size=10),
                 text_color=TEXT_MUTED
             ).pack(anchor="w")
 
             if c_desc:
                 ctk.CTkLabel(
                     card, text=c_desc,
-                    font=ctk.CTkFont(family="Segoe UI", size=11),
+                    font=ui_font(size=11),
                     text_color=TEXT_MUTED, wraplength=540, justify="left"
                 ).pack(anchor="w", padx=12, pady=(4, 6))
 
@@ -2650,7 +3125,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 btn_box, text="📋 Скопіювати код", width=120, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-                fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+                fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
                 command=copy_code
             ).pack(side="left", padx=(0, 8))
 
@@ -2660,10 +3135,10 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkButton(
                 btn_box, text="⚡ Завантажити в клієнт", width=140, height=28,
-                font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+                font=ui_font(size=11, weight="bold"),
                 fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
                 command=install_to_client
-            ).pack(side="left", padx=(0, 8))
+            , text_color=ACCENT_INK).pack(side="left", padx=(0, 8))
 
             # Download as file
             def download_as_file(name=c_name, data=content):
@@ -2672,7 +3147,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 btn_box, text="💾 Скачати як файл", width=130, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-                fg_color="#1e293b", hover_color="#334155", corner_radius=8,
+                fg_color="#1a1e28", hover_color="#323a4d", corner_radius=8,
                 command=download_as_file
             ).pack(side="left")
 
@@ -2780,7 +3255,7 @@ class LunarixLauncherApp(ctk.CTk):
             ok, res = publish_cloud_config(name, author, data, description="Published from Lunarix Launcher")
             if ok:
                 self.after(0, lambda: messagebox.showinfo("Опубліковано!", f"Конфіг успішно опубліковано у чистому форматі UTF-8!\nКод для спільного доступу: {res}"))
-                self.after(0, self._load_cloud_configs)
+                self.after(0, lambda: self._load_cloud_configs(force=True))
             else:
                 self.after(0, lambda: messagebox.showerror("Помилка", f"Не вдалося опублікувати: {res}"))
 
@@ -2793,29 +3268,29 @@ class LunarixLauncherApp(ctk.CTk):
         self.localcfg_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
         # Top Control Bar
-        bar = ctk.CTkFrame(self.localcfg_frame, fg_color="transparent", corner_radius=16,
-                           border_width=1, border_color="#1e293b")
+        bar = ctk.CTkFrame(self.localcfg_frame, fg_color=BG_GLASS_CARD, corner_radius=16,
+                           border_width=0, border_color="#232936")
         bar.pack(fill="x", pady=(0, 10))
 
         bar_inner = ctk.CTkFrame(bar, fg_color="transparent")
-        bar_inner.pack(fill="x", padx=12, pady=10)
+        bar_inner.pack(fill="x", padx=14, pady=10)
 
         ctk.CTkLabel(
             bar_inner, text="⚙ Локальні конфіги клієнта",
             font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(side="left")
 
         ctk.CTkLabel(
             bar_inner, text=CLIENT_CONFIG_DIR,
-            font=ctk.CTkFont(family="Consolas", size=10),
+            font=mono_font(size=10),
             text_color=TEXT_MUTED
         ).pack(side="left", padx=12)
 
         btn_dir = ctk.CTkButton(
             bar_inner, text="📂 Папка", width=80, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=lambda: os.startfile(CLIENT_CONFIG_DIR) if os.path.isdir(CLIENT_CONFIG_DIR) else os.startfile(os.path.dirname(CLIENT_CONFIG_DIR))
         )
         btn_dir.pack(side="right", padx=(0, 8))
@@ -2823,22 +3298,25 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkButton(
             bar_inner, text="🔄 Оновити", width=90, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
-            command=self._load_localcfg_configs
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
+            command=lambda: self._load_localcfg_configs(force=True)
         ).pack(side="right", padx=(0, 8))
 
         ctk.CTkButton(
             bar_inner, text="➕ Створити конфіг", width=140, height=32,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            font=ui_font(size=11, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
             command=self._localcfg_create_dialog
-        ).pack(side="right")
+        , text_color=ACCENT_INK).pack(side="right")
 
         # Scrollable Configs List
         self.localcfg_scroll = ctk.CTkScrollableFrame(self.localcfg_frame, fg_color="transparent")
         self.localcfg_scroll.pack(fill="both", expand=True)
 
-    def _load_localcfg_configs(self):
+    def _load_localcfg_configs(self, force=False):
+        if not force and len(self.localcfg_scroll.winfo_children()) > 0:
+            return
+
         for w in self.localcfg_scroll.winfo_children():
             w.destroy()
 
@@ -2847,7 +3325,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 self.localcfg_scroll,
                 text="Конфігів не знайдено. Натисніть «➕ Створити конфіг» або створіть їх у грі через .cfg save.",
-                font=ctk.CTkFont(family="Segoe UI", size=13),
+                font=ui_font(size=13),
                 text_color=TEXT_MUTED
             ).pack(pady=40)
             return
@@ -2858,8 +3336,8 @@ class LunarixLauncherApp(ctk.CTk):
             size_kb = item["size"] / 1024.0
             mtime = time.strftime("%d.%m.%Y %H:%M", time.localtime(item["mtime"]))
 
-            card = ctk.CTkFrame(self.localcfg_scroll, fg_color="transparent",
-                                corner_radius=14, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.localcfg_scroll, fg_color=BG_GLASS_CARD,
+                                corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=5)
 
             top = ctk.CTkFrame(card, fg_color="transparent")
@@ -2871,12 +3349,12 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 title_box, text=name,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(anchor="w")
 
             ctk.CTkLabel(
                 title_box, text=f"{size_kb:.1f} KB  ·  змінено {mtime}",
-                font=ctk.CTkFont(family="Segoe UI", size=10),
+                font=mono_font(size=10),
                 text_color=TEXT_MUTED
             ).pack(anchor="w")
 
@@ -2888,22 +3366,22 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkButton(
                 btn_box, text="✏️ Редагувати", width=110, height=28,
-                font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+                font=ui_font(size=11, weight="bold"),
                 fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
                 command=open_editor
-            ).pack(side="left", padx=(0, 8))
+            , text_color=ACCENT_INK).pack(side="left", padx=(0, 8))
 
             ctk.CTkButton(
                 btn_box, text="✏️ Перейменувати", width=120, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-                fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+                fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
                 command=lambda n=name: self._localcfg_rename_dialog(n)
             ).pack(side="left", padx=(0, 8))
 
             ctk.CTkButton(
                 btn_box, text="🗑 Видалити", width=90, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-                fg_color="#7f1d1d", hover_color="#991b1b", corner_radius=8,
+                fg_color="#2a1218", hover_color="#4a1a20", corner_radius=8,
                 command=lambda n=name: self._localcfg_delete(n)
             ).pack(side="left")
 
@@ -2911,7 +3389,7 @@ class LunarixLauncherApp(ctk.CTk):
         popup = ctk.CTkToplevel(self)
         popup.title("Створити конфіг")
         popup.geometry("400x210")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -2923,7 +3401,7 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             popup, text="НОВИЙ КОНФІГ",
             font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(pady=(18, 4))
 
         ctk.CTkLabel(
@@ -2949,7 +3427,7 @@ class LunarixLauncherApp(ctk.CTk):
                 return
             popup.destroy()
             messagebox.showinfo("Успіх", f"Конфіг '{name}.json' створено!", parent=self)
-            self._load_localcfg_configs()
+            self._load_localcfg_configs(force=True)
             ConfigEditorWindow(self, name, path)
 
         entry.bind("<Return>", lambda e: _create())
@@ -2958,13 +3436,13 @@ class LunarixLauncherApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
             command=_create
-        ).pack()
+        , text_color=ACCENT_INK).pack()
 
     def _localcfg_rename_dialog(self, old_name):
         popup = ctk.CTkToplevel(self)
         popup.title("Перейменувати конфіг")
         popup.geometry("400x210")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -2976,7 +3454,7 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             popup, text="ПЕРЕЙМЕНУВАТИ КОНФІГ",
             font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(pady=(18, 4))
 
         ctk.CTkLabel(
@@ -3009,7 +3487,7 @@ class LunarixLauncherApp(ctk.CTk):
                 messagebox.showerror("Помилка", str(e), parent=popup)
                 return
             popup.destroy()
-            self._load_localcfg_configs()
+            self._load_localcfg_configs(force=True)
 
         entry.bind("<Return>", lambda e: _rename())
         ctk.CTkButton(
@@ -3017,7 +3495,7 @@ class LunarixLauncherApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
             command=_rename
-        ).pack()
+        , text_color=ACCENT_INK).pack()
 
     def _localcfg_delete(self, name):
         resp = messagebox.askyesno(
@@ -3029,7 +3507,7 @@ class LunarixLauncherApp(ctk.CTk):
             return
         try:
             delete_config_file(name)
-            self._load_localcfg_configs()
+            self._load_localcfg_configs(force=True)
         except Exception as e:
             messagebox.showerror("Помилка", f"Не вдалося видалити: {e}", parent=self)
 
@@ -3046,7 +3524,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.resourcepacks_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
         # Top Control Bar (Search & Catalog Selector)
-        top_bar = ctk.CTkFrame(self.resourcepacks_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        top_bar = ctk.CTkFrame(self.resourcepacks_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         top_bar.pack(fill="x", pady=(0, 10))
 
         bar_in = ctk.CTkFrame(top_bar, fg_color="transparent")
@@ -3055,13 +3533,13 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             bar_in, text="КАТАЛОГ РЕСУРСПАКІВ LUNARIX",
             font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(side="left")
 
         btn_open_rp_folder = ctk.CTkButton(
             bar_in, text="📁 Папка resourcepacks", width=160, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
             command=self._open_resourcepacks_folder
         )
         btn_open_rp_folder.pack(side="right", padx=(8, 0))
@@ -3069,7 +3547,7 @@ class LunarixLauncherApp(ctk.CTk):
         btn_publish_rp = ctk.CTkButton(
             bar_in, text="☁ Залити свій ресурспак", width=170, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#059669", hover_color="#10b981", corner_radius=10,
+            fg_color="#188a5c", hover_color="#1fa36e", corner_radius=10,
             command=self._show_publish_resourcepack_dialog
         )
         btn_publish_rp.pack(side="right")
@@ -3077,9 +3555,9 @@ class LunarixLauncherApp(ctk.CTk):
         # Tabview for Resource Packs Sources: Community, Modrinth, CurseForge
         self.rp_tabview = ctk.CTkTabview(
             self.resourcepacks_frame,
-            fg_color="#081020",
-            segmented_button_selected_color=ACCENT_BLUE,
-            segmented_button_selected_hover_color=ACCENT_BLUE_HOVER,
+            fg_color="#0c0f14",
+            segmented_button_selected_color=SEG_SELECTED,
+            segmented_button_selected_hover_color=SEG_SELECTED_HOVER,
             segmented_button_unselected_color=BG_GLASS_INNER,
             corner_radius=18,
             command=self._on_rp_tab_changed
@@ -3105,8 +3583,8 @@ class LunarixLauncherApp(ctk.CTk):
         btn_refresh_comm = ctk.CTkButton(
             comm_top, text="🔄 Оновити", width=95, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
-            command=self._load_community_resourcepacks
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
+            command=lambda: self._load_community_resourcepacks(force=True)
         )
         btn_refresh_comm.pack(side="right")
 
@@ -3122,18 +3600,18 @@ class LunarixLauncherApp(ctk.CTk):
 
         self.rp_mr_search_entry = ctk.CTkEntry(
             mr_top, placeholder_text="🔍 Пошук ресурспаків на Modrinth...",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=34, corner_radius=10
+            font=ui_font(size=12),
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=36, corner_radius=10
         )
         self.rp_mr_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.rp_mr_search_entry.bind("<Return>", lambda e: self._on_rp_modrinth_search())
 
         btn_mr_search = ctk.CTkButton(
-            mr_top, text="Пошук", width=85, height=34,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            mr_top, text="Пошук", width=90, height=36,
+            font=ui_font(size=11, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
             command=self._on_rp_modrinth_search
-        )
+        , text_color=ACCENT_INK)
         btn_mr_search.pack(side="right")
 
         self.rp_mr_scroll = ctk.CTkScrollableFrame(
@@ -3147,21 +3625,21 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_rp_mr_prev = ctk.CTkButton(
             self.rp_mr_pag_bar, text="◀ Назад", width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_rp_mr_prev
         )
         self.btn_rp_mr_prev.pack(side="left")
 
         self.lbl_rp_mr_page = ctk.CTkLabel(
             self.rp_mr_pag_bar, text="Сторінка 1 з 1",
-            font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED
+            font=ui_font(size=11), text_color="#94a3b8"
         )
         self.lbl_rp_mr_page.pack(side="left", expand=True)
 
         self.btn_rp_mr_next = ctk.CTkButton(
             self.rp_mr_pag_bar, text="Вперед ▶", width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_rp_mr_next
         )
         self.btn_rp_mr_next.pack(side="right")
@@ -3172,8 +3650,8 @@ class LunarixLauncherApp(ctk.CTk):
 
         self.rp_cf_search_entry = ctk.CTkEntry(
             cf_top, placeholder_text="🔍 Пошук ресурспаків на CurseForge...",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=34, corner_radius=10
+            font=ui_font(size=12),
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, height=36, corner_radius=10
         )
         self.rp_cf_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.rp_cf_search_entry.bind("<Return>", lambda e: self._on_rp_curseforge_search())
@@ -3181,7 +3659,7 @@ class LunarixLauncherApp(ctk.CTk):
         btn_cf_search = ctk.CTkButton(
             cf_top, text="Пошук", width=85, height=34,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#ea580c", hover_color="#f97316", corner_radius=10,
+            fg_color="#e0712c", hover_color="#c95f22", corner_radius=10,
             command=self._on_rp_curseforge_search
         )
         btn_cf_search.pack(side="right")
@@ -3197,23 +3675,24 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_rp_cf_prev = ctk.CTkButton(
             self.rp_cf_pag_bar, text="◀ Назад", width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_rp_cf_prev
         )
         self.btn_rp_cf_prev.pack(side="left")
 
         self.lbl_rp_cf_page = ctk.CTkLabel(
             self.rp_cf_pag_bar, text="Сторінка 1 з 1",
-            font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED
+            font=ui_font(size=11), text_color="#94a3b8"
         )
         self.lbl_rp_cf_page.pack(side="left", expand=True)
 
         self.btn_rp_cf_next = ctk.CTkButton(
             self.rp_cf_pag_bar, text="Вперед ▶", width=80, height=26,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=8,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=8,
             command=self._on_rp_cf_next
         )
+        self.btn_rp_cf_next.pack(side="right")
         self.btn_rp_cf_next.pack(side="right")
 
     def _open_resourcepacks_folder(self):
@@ -3230,7 +3709,10 @@ class LunarixLauncherApp(ctk.CTk):
             messagebox.showerror("Помилка", f"Не вдалося відкрити папку: {e}")
 
     # ── Community Resource Packs Logic ────────────────────────
-    def _load_community_resourcepacks(self):
+    def _load_community_resourcepacks(self, force=False):
+        if not force and self._rp_community_loaded and len(self._community_rps_cache) > 0 and len(self.rp_comm_scroll.winfo_children()) > 0:
+            return
+
         for w in self.rp_comm_scroll.winfo_children():
             w.destroy()
 
@@ -3240,6 +3722,7 @@ class LunarixLauncherApp(ctk.CTk):
         def worker():
             ok, packs = list_community_resourcepacks()
             self._community_rps_cache = packs if ok else []
+            self._rp_community_loaded = True
             self.after(0, self._render_filtered_community_rps)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -3254,7 +3737,7 @@ class LunarixLauncherApp(ctk.CTk):
             packs = [p for p in packs if search in p.get("name", "").lower() or search in p.get("author", "").lower()]
 
         if not packs:
-            card = ctk.CTkFrame(self.rp_comm_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.rp_comm_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=10)
             msg = "У каталозі спільноти ще немає ресурспаків.\nНатисніть '☁ Залити свій ресурспак' вище, щоб стати першим!"
             if search:
@@ -3263,7 +3746,7 @@ class LunarixLauncherApp(ctk.CTk):
             return
 
         for pack in packs:
-            card = ctk.CTkFrame(self.rp_comm_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=1, border_color=BORDER_GLASS)
+            card = ctk.CTkFrame(self.rp_comm_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=0, border_color=BORDER_GLASS)
             card.pack(fill="x", padx=4, pady=4)
 
             top = ctk.CTkFrame(card, fg_color="transparent")
@@ -3277,7 +3760,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 info_box, text=pack.get("name", "Pack"),
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(anchor="w")
 
             author_str = f"Автор: {pack.get('author', 'Unknown')}  ·  ⬇ {pack.get('downloads', 0)} завантажень"
@@ -3300,7 +3783,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 b_row, text="Встановити в клієнт", width=140, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#059669", hover_color="#10b981", corner_radius=8,
+                fg_color="#188a5c", hover_color="#1fa36e", corner_radius=8,
                 command=lambda p=pack: self._install_community_rp_action(p)
             ).pack(side="left")
 
@@ -3336,7 +3819,7 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             modal, text="ОПУБЛІКУВАТИ РЕСУРСПАК",
             font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(pady=(16, 4))
 
         ctk.CTkLabel(
@@ -3388,11 +3871,12 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkButton(
             modal, text="☁ Опублікувати для всіх", height=36,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color="#059669", hover_color="#10b981", corner_radius=10,
+            fg_color="#188a5c", hover_color="#1fa36e", corner_radius=10,
             command=on_publish
         ).pack(fill="x", padx=24, pady=10)
 
-    def _on_rp_tab_changed(self, tab_name):
+    def _on_rp_tab_changed(self, tab_name=None):
+        tab_name = tab_name or self.rp_tabview.get()
         if "Modrinth" in tab_name:
             self._load_rp_modrinth_page()
         elif "CurseForge" in tab_name:
@@ -3404,20 +3888,23 @@ class LunarixLauncherApp(ctk.CTk):
     def _on_rp_modrinth_search(self):
         self.rp_mr_query = self.rp_mr_search_entry.get().strip()
         self.rp_mr_page = 0
-        self._load_rp_modrinth_page()
+        self._load_rp_modrinth_page(force=True)
 
     def _on_rp_mr_prev(self):
         if self.rp_mr_page > 0:
             self.rp_mr_page -= 1
-            self._load_rp_modrinth_page()
+            self._load_rp_modrinth_page(force=True)
 
     def _on_rp_mr_next(self):
         max_page = max(0, (self.rp_mr_total - 1) // self.rp_mr_limit)
         if self.rp_mr_page < max_page:
             self.rp_mr_page += 1
-            self._load_rp_modrinth_page()
+            self._load_rp_modrinth_page(force=True)
 
-    def _load_rp_modrinth_page(self):
+    def _load_rp_modrinth_page(self, force=False):
+        if not force and self._rp_modrinth_loaded and len(self.rp_mr_scroll.winfo_children()) > 0:
+            return
+
         for w in self.rp_mr_scroll.winfo_children():
             w.destroy()
 
@@ -3428,6 +3915,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         def worker():
             hits, total = search_modrinth_resourcepacks(query=self.rp_mr_query, limit=self.rp_mr_limit, offset=offset)
+            self._rp_modrinth_loaded = True
             self.after(0, lambda: self._render_rp_modrinth_page(hits, total, loading))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -3452,7 +3940,7 @@ class LunarixLauncherApp(ctk.CTk):
             dls = item.get("downloads", 0)
             icon_url = item.get("icon_url")
 
-            card = ctk.CTkFrame(self.rp_mr_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=1, border_color=BORDER_GLASS)
+            card = ctk.CTkFrame(self.rp_mr_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=0, border_color=BORDER_GLASS)
             card.pack(fill="x", padx=4, pady=4)
 
             top_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -3472,7 +3960,7 @@ class LunarixLauncherApp(ctk.CTk):
             title_box = ctk.CTkFrame(top_row, fg_color="transparent")
             title_box.pack(side="left", fill="x", expand=True)
 
-            ctk.CTkLabel(title_box, text=title, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"), text_color="#10b981").pack(anchor="w")
+            ctk.CTkLabel(title_box, text=title, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"), text_color="#3ddc97").pack(anchor="w")
             ctk.CTkLabel(title_box, text=f"🌿 Modrinth · ⬇ {dls:,} downloads", font=ctk.CTkFont(family="Segoe UI", size=10), text_color=TEXT_MUTED).pack(anchor="w")
 
             ctk.CTkLabel(card, text=desc, font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, wraplength=540, justify="left").pack(anchor="w", padx=10, pady=(4, 6))
@@ -3483,7 +3971,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 b_row, text="Встановити", width=120, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#059669", hover_color="#10b981", corner_radius=10,
+                fg_color="#188a5c", hover_color="#1fa36e", corner_radius=10,
                 command=lambda s=slug: self._install_modrinth_rp_action(s)
             ).pack(side="left")
 
@@ -3509,20 +3997,23 @@ class LunarixLauncherApp(ctk.CTk):
     def _on_rp_curseforge_search(self):
         self.rp_cf_query = self.rp_cf_search_entry.get().strip()
         self.rp_cf_page = 0
-        self._load_rp_curseforge_page()
+        self._load_rp_curseforge_page(force=True)
 
     def _on_rp_cf_prev(self):
         if self.rp_cf_page > 0:
             self.rp_cf_page -= 1
-            self._load_rp_curseforge_page()
+            self._load_rp_curseforge_page(force=True)
 
     def _on_rp_cf_next(self):
         max_page = max(0, (self.rp_cf_total - 1) // self.rp_cf_limit)
         if self.rp_cf_page < max_page:
             self.rp_cf_page += 1
-            self._load_rp_curseforge_page()
+            self._load_rp_curseforge_page(force=True)
 
-    def _load_rp_curseforge_page(self):
+    def _load_rp_curseforge_page(self, force=False):
+        if not force and self._rp_curseforge_loaded and len(self.rp_cf_scroll.winfo_children()) > 0:
+            return
+
         for w in self.rp_cf_scroll.winfo_children():
             w.destroy()
 
@@ -3533,6 +4024,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         def worker():
             hits, total = search_curseforge_resourcepacks(query=self.rp_cf_query, limit=self.rp_cf_limit, offset=offset)
+            self._rp_curseforge_loaded = True
             self.after(0, lambda: self._render_rp_curseforge_page(hits, total, loading))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -3558,7 +4050,7 @@ class LunarixLauncherApp(ctk.CTk):
             logo_info = item.get("logo", {})
             icon_url = logo_info.get("thumbnailUrl") if isinstance(logo_info, dict) else None
 
-            card = ctk.CTkFrame(self.rp_cf_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=1, border_color=BORDER_GLASS)
+            card = ctk.CTkFrame(self.rp_cf_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=0, border_color=BORDER_GLASS)
             card.pack(fill="x", padx=4, pady=4)
 
             top_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -3578,7 +4070,7 @@ class LunarixLauncherApp(ctk.CTk):
             title_box = ctk.CTkFrame(top_row, fg_color="transparent")
             title_box.pack(side="left", fill="x", expand=True)
 
-            ctk.CTkLabel(title_box, text=title, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"), text_color="#f97316").pack(anchor="w")
+            ctk.CTkLabel(title_box, text=title, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"), text_color="#ff8a3d").pack(anchor="w")
             ctk.CTkLabel(title_box, text=f"🔥 CurseForge · ⬇ {dls:,} downloads", font=ctk.CTkFont(family="Segoe UI", size=10), text_color=TEXT_MUTED).pack(anchor="w")
 
             ctk.CTkLabel(card, text=desc, font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, wraplength=540, justify="left").pack(anchor="w", padx=10, pady=(4, 6))
@@ -3589,7 +4081,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 b_row, text="Встановити", width=120, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#ea580c", hover_color="#f97316", corner_radius=10,
+                fg_color="#e0712c", hover_color="#c95f22", corner_radius=10,
                 command=lambda mid=mod_id, t=title: self._install_curseforge_rp_action(mid, t)
             ).pack(side="left")
 
@@ -3616,7 +4108,7 @@ class LunarixLauncherApp(ctk.CTk):
         self._friends_active_subtab = "cloud"  # "cloud", "local", "requests", "users"
 
         # 1. Top Header Bar
-        top_bar = ctk.CTkFrame(self.friends_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        top_bar = ctk.CTkFrame(self.friends_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         top_bar.pack(fill="x", pady=(0, 8))
 
         bar_in = ctk.CTkFrame(top_bar, fg_color="transparent")
@@ -3625,19 +4117,19 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             bar_in, text="СПІЛЬНОТА ТА ДРУЗІ LUNARIX",
             font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(side="left")
 
         btn_refresh = ctk.CTkButton(
             bar_in, text="🔄 Оновити", width=90, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
-            command=self._load_friends_view
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
+            command=lambda: self._load_friends_view(force=True)
         )
         btn_refresh.pack(side="right")
 
         # 2. Sub-Tabs Bar (4 Dedicated Sections)
-        tabs_bar = ctk.CTkFrame(self.friends_frame, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1d3557")
+        tabs_bar = ctk.CTkFrame(self.friends_frame, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
         tabs_bar.pack(fill="x", pady=(0, 8))
 
         tabs_in = ctk.CTkFrame(tabs_bar, fg_color="transparent")
@@ -3646,15 +4138,15 @@ class LunarixLauncherApp(ctk.CTk):
         self.friends_subtab_seg = ctk.CTkSegmentedButton(
             tabs_in,
             values=["👥 Друзі софту", "🎮 Ігрові (Minecraft)", "📩 Заявки", "🌐 Усі користувачі"],
-            selected_color=ACCENT_BLUE,
-            selected_hover_color=ACCENT_BLUE_HOVER,
+            selected_color=SEG_SELECTED,
+            selected_hover_color=SEG_SELECTED_HOVER,
             command=self._on_friends_subtab_select
         )
         self.friends_subtab_seg.set("👥 Друзі софту")
         self.friends_subtab_seg.pack(fill="x")
 
         # 3. Action & Filter Bar
-        action_bar = ctk.CTkFrame(self.friends_frame, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1d3557")
+        action_bar = ctk.CTkFrame(self.friends_frame, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
         action_bar.pack(fill="x", pady=(0, 8))
 
         act_in = ctk.CTkFrame(action_bar, fg_color="transparent")
@@ -3680,7 +4172,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.btn_direct_action = ctk.CTkButton(
             act_in, text="+ Додати за ніком", width=140, height=32,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#059669", hover_color="#10b981", corner_radius=8,
+            fg_color="#188a5c", hover_color="#1fa36e", corner_radius=8,
             command=self._send_direct_friend_request
         )
         self.btn_direct_action.pack(side="left")
@@ -3693,19 +4185,19 @@ class LunarixLauncherApp(ctk.CTk):
         if "софту" in choice:
             self._friends_active_subtab = "cloud"
             self.friend_direct_entry.configure(placeholder_text="Нікнейм гравця...")
-            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#059669", hover_color="#10b981")
+            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#188a5c", hover_color="#1fa36e", text_color=TEXT_WHITE)
         elif "Ігрові" in choice:
             self._friends_active_subtab = "local"
             self.friend_direct_entry.configure(placeholder_text="Нікнейм у Minecraft...")
-            self.btn_direct_action.configure(text="+ Додати в гру", command=self._add_direct_minecraft_friend, fg_color="#2563eb", hover_color="#1d4ed8")
+            self.btn_direct_action.configure(text="+ Додати в гру", command=self._add_direct_minecraft_friend, fg_color="#3dd6ff", hover_color="#22c3f0", text_color=ACCENT_INK)
         elif "Заявки" in choice:
             self._friends_active_subtab = "requests"
             self.friend_direct_entry.configure(placeholder_text="Нікнейм гравця...")
-            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#059669", hover_color="#10b981")
+            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#188a5c", hover_color="#1fa36e", text_color=TEXT_WHITE)
         else:
             self._friends_active_subtab = "users"
             self.friend_direct_entry.configure(placeholder_text="Нікнейм гравця...")
-            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#059669", hover_color="#10b981")
+            self.btn_direct_action.configure(text="+ Додати за ніком", command=self._send_direct_friend_request, fg_color="#188a5c", hover_color="#1fa36e", text_color=TEXT_WHITE)
         self._render_current_friends_subtab()
 
     def _get_local_minecraft_friends(self):
@@ -3742,7 +4234,7 @@ class LunarixLauncherApp(ctk.CTk):
         self._save_local_minecraft_friends(cur)
         self.friend_direct_entry.delete(0, "end")
         messagebox.showinfo("Успіх", f"Гравця '{fname}' додано у friends.json клієнту!")
-        self._load_friends_view()
+        self._load_friends_view(force=True)
 
     def _remove_local_friend_action(self, fname):
         resp = messagebox.askyesno("Видалення з гри", f"Видалити нікнейм '{fname}' з ігрового файлу friends.json?")
@@ -3751,7 +4243,7 @@ class LunarixLauncherApp(ctk.CTk):
         cur = self._get_local_minecraft_friends()
         new_cur = [x for x in cur if x.lower() != fname.lower()]
         self._save_local_minecraft_friends(new_cur)
-        self._load_friends_view()
+        self._load_friends_view(force=True)
 
     def _add_cloud_friend_to_local(self, fname):
         cur = self._get_local_minecraft_friends()
@@ -3759,9 +4251,12 @@ class LunarixLauncherApp(ctk.CTk):
             cur.append(fname)
             self._save_local_minecraft_friends(cur)
             messagebox.showinfo("Ігрові друзі", f"Друга '{fname}' додано до ігрового файлу friends.json!")
-            self._load_friends_view()
+            self._load_friends_view(force=True)
 
-    def _load_friends_view(self):
+    def _load_friends_view(self, force=False):
+        if not force and self._friends_data is not None and len(self.friends_scroll.winfo_children()) > 0:
+            return
+
         for w in self.friends_scroll.winfo_children():
             w.destroy()
 
@@ -3831,25 +4326,25 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             hdr, text=f"Друзі акаунту Lunarix (Cloud Friends) — {len(cloud_friends)}",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(side="left")
 
         if not cloud_friends:
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=10)
             msg = "У вас ще немає підтверджених друзів у софті.\nПерейдіть у вкладку '🌐 Усі користувачі', щоб надіслати запит!"
             if search:
                 msg = f"Друзів за запитом '{search}' не знайдено."
             ctk.CTkLabel(
                 card, text=msg,
-                font=ctk.CTkFont(family="Segoe UI", size=13), text_color=TEXT_MUTED, justify="center"
+                font=ui_font(size=13), text_color=TEXT_MUTED, justify="center"
             ).pack(pady=30)
             return
 
         presence_map = self._friends_data.get("presence", {})
 
         for fname in cloud_friends:
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=4)
 
             inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -3859,14 +4354,14 @@ class LunarixLauncherApp(ctk.CTk):
             p_info = presence_map.get(fname.lower(), {})
             is_on = p_info.get("is_online", False)
             st_text = p_info.get("text", "Офлайн")
-            st_color = p_info.get("color", "#64748b")
-            dot_color = "#22c55e" if is_on else "#64748b"
+            st_color = p_info.get("color", "#6b7385")
+            dot_color = "#3ddc97" if is_on else "#6b7385"
 
             head_lbl = ctk.CTkLabel(
                 inner, text="👤",
-                font=ctk.CTkFont(family="Segoe UI", size=16),
+                font=ui_font(size=15),
                 width=34, height=34,
-                fg_color="#1e293b", corner_radius=8
+                fg_color="#1a1e28", corner_radius=8
             )
             head_lbl.pack(side="left", padx=(0, 12))
 
@@ -3878,21 +4373,21 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkLabel(
                 name_row, text="●",
-                font=ctk.CTkFont(size=11),
+                font=ui_font(size=10),
                 text_color=dot_color, width=12
             ).pack(side="left", padx=(0, 5))
 
             ctk.CTkLabel(
                 name_row, text=fname,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(side="left")
 
             in_game = fname.lower() in local_set
             ctk.CTkLabel(
                 name_box,
                 text=f"Статус: {st_text}" + ("  ·  🎮 Є в friends.json" if in_game else ""),
-                font=ctk.CTkFont(family="Segoe UI", size=11),
+                font=ui_font(size=11),
                 text_color=st_color
             ).pack(anchor="w", pady=(1, 0))
 
@@ -3906,7 +4401,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     btn_box, text="+ В гру", width=75, height=28,
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                    fg_color="#059669", hover_color="#10b981", corner_radius=8,
+                    fg_color="#188a5c", hover_color="#1fa36e", corner_radius=8,
                     command=add_to_mc
                 ).pack(side="left", padx=(0, 8))
 
@@ -3916,7 +4411,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 btn_box, text="Видалити", width=85, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#dc2626", hover_color="#ef4444", corner_radius=8,
+                fg_color="#e5484d", hover_color="#c93a40", corner_radius=8,
                 command=del_f
             ).pack(side="left")
 
@@ -3931,31 +4426,31 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             hdr, text=f"Ігрові друзі Minecraft (friends.json) — {len(local_friends)}",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#38bdf8"
+            text_color="#6fe3ff"
         ).pack(side="left")
 
         ctk.CTkLabel(
             hdr, text="Файл: C:/lunarix/client1_21_11/friends.json",
-            font=ctk.CTkFont(family="Segoe UI", size=10),
+            font=mono_font(size=10),
             text_color=TEXT_MUTED
         ).pack(side="right")
 
         if not local_friends:
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=10)
             msg = "У файлі friends.json немає збережених нікнеймів.\nВведіть нікнейм вище, щоб додати гравця в ігрові друзі!"
             if search:
                 msg = f"Нікнеймів за запитом '{search}' не знайдено."
             ctk.CTkLabel(
                 card, text=msg,
-                font=ctk.CTkFont(family="Segoe UI", size=13), text_color=TEXT_MUTED, justify="center"
+                font=ui_font(size=13), text_color=TEXT_MUTED, justify="center"
             ).pack(pady=30)
             return
 
         presence_map = self._friends_data.get("presence", {})
 
         for fname in local_friends:
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1d3557")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=4)
 
             inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -3964,14 +4459,14 @@ class LunarixLauncherApp(ctk.CTk):
             p_info = presence_map.get(fname.lower(), {})
             is_on = p_info.get("is_online", False)
             st_text = p_info.get("text", "Офлайн")
-            st_color = p_info.get("color", "#64748b")
-            dot_color = "#22c55e" if is_on else "#64748b"
+            st_color = p_info.get("color", "#6b7385")
+            dot_color = "#3ddc97" if is_on else "#6b7385"
 
             head_lbl = ctk.CTkLabel(
                 inner, text="🎮",
-                font=ctk.CTkFont(family="Segoe UI", size=16),
+                font=ui_font(size=15),
                 width=34, height=34,
-                fg_color="#1e293b", corner_radius=8
+                fg_color="#1a1e28", corner_radius=8
             )
             head_lbl.pack(side="left", padx=(0, 12))
 
@@ -3983,14 +4478,14 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkLabel(
                 name_row, text="●",
-                font=ctk.CTkFont(size=11),
+                font=ui_font(size=10),
                 text_color=dot_color, width=12
             ).pack(side="left", padx=(0, 5))
 
             ctk.CTkLabel(
                 name_row, text=fname,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#38bdf8"
+                text_color="#6fe3ff"
             ).pack(side="left")
 
             status_str = f"Статус: {st_text}"
@@ -3999,7 +4494,7 @@ class LunarixLauncherApp(ctk.CTk):
 
             ctk.CTkLabel(
                 name_box, text=status_str,
-                font=ctk.CTkFont(family="Segoe UI", size=11),
+                font=ui_font(size=11),
                 text_color=st_color if is_on else TEXT_MUTED
             ).pack(anchor="w", pady=(1, 0))
 
@@ -4009,7 +4504,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkButton(
                 inner, text="Видалити з гри", width=115, height=30,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#dc2626", hover_color="#ef4444", corner_radius=8,
+                fg_color="#e5484d", hover_color="#c93a40", corner_radius=8,
                 command=del_local
             ).pack(side="right")
 
@@ -4027,11 +4522,11 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             hdr_in, text=f"Вхідні заявки у друзі ({len(incoming)})",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#fbbf24"
+            text_color="#ffb547"
         ).pack(side="left")
 
         if not incoming:
-            card_none = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=12, border_width=1, border_color="#1d3557")
+            card_none = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=0, border_color="#232936")
             card_none.pack(fill="x", padx=4, pady=(0, 10))
             ctk.CTkLabel(card_none, text="Немає нових вхідних заявок.", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED).pack(pady=12)
         else:
@@ -4039,7 +4534,7 @@ class LunarixLauncherApp(ctk.CTk):
                 req_id = req.get("id")
                 sender = req.get("sender", "")
 
-                card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#fbbf24")
+                card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#ffb547")
                 card.pack(fill="x", padx=4, pady=4)
 
                 inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -4048,7 +4543,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     inner, text="📩",
                     font=ctk.CTkFont(family="Segoe UI", size=16),
-                    width=34, height=34, fg_color="#1e293b", corner_radius=8
+                    width=34, height=34, fg_color="#1a1e28", corner_radius=8
                 ).pack(side="left", padx=(0, 12))
 
                 box = ctk.CTkFrame(inner, fg_color="transparent")
@@ -4057,13 +4552,13 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     box, text=sender,
                     font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                    text_color="#f8fafc"
+                    text_color="#ecf0f6"
                 ).pack(anchor="w")
 
                 ctk.CTkLabel(
                     box, text="Хоче додати вас у друзі Lunarix",
                     font=ctk.CTkFont(family="Segoe UI", size=10),
-                    text_color="#fbbf24"
+                    text_color="#ffb547"
                 ).pack(anchor="w")
 
                 btn_box = ctk.CTkFrame(inner, fg_color="transparent")
@@ -4075,7 +4570,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     btn_box, text="✓ Прийняти", width=95, height=30,
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                    fg_color="#059669", hover_color="#10b981", corner_radius=8,
+                    fg_color="#188a5c", hover_color="#1fa36e", corner_radius=8,
                     command=accept_cmd
                 ).pack(side="left", padx=(0, 6))
 
@@ -4085,7 +4580,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     btn_box, text="✕ Відхилити", width=95, height=30,
                     font=ctk.CTkFont(family="Segoe UI", size=11),
-                    fg_color="#334155", hover_color="#dc2626", corner_radius=8,
+                    fg_color="#283041", hover_color="#c93a40", corner_radius=8,
                     command=decline_cmd
                 ).pack(side="left")
 
@@ -4095,11 +4590,11 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             hdr_out, text=f"Надіслані заявки ({len(outgoing)})",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#38bdf8"
+            text_color="#6fe3ff"
         ).pack(side="left")
 
         if not outgoing:
-            card_none = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=12, border_width=1, border_color="#1d3557")
+            card_none = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=12, border_width=0, border_color="#232936")
             card_none.pack(fill="x", padx=4, pady=(0, 10))
             ctk.CTkLabel(card_none, text="Немає очікуючих надісланих заявок.", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED).pack(pady=12)
         else:
@@ -4107,7 +4602,7 @@ class LunarixLauncherApp(ctk.CTk):
                 req_id = req.get("id")
                 receiver = req.get("receiver", "")
 
-                card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1d3557")
+                card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
                 card.pack(fill="x", padx=4, pady=4)
 
                 inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -4116,7 +4611,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     inner, text="⏳",
                     font=ctk.CTkFont(family="Segoe UI", size=16),
-                    width=34, height=34, fg_color="#1e293b", corner_radius=8
+                    width=34, height=34, fg_color="#1a1e28", corner_radius=8
                 ).pack(side="left", padx=(0, 12))
 
                 box = ctk.CTkFrame(inner, fg_color="transparent")
@@ -4125,13 +4620,13 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     box, text=receiver,
                     font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                    text_color="#f8fafc"
+                    text_color="#ecf0f6"
                 ).pack(anchor="w")
 
                 ctk.CTkLabel(
                     box, text="Заявку надіслано · Очікує підтвердження",
                     font=ctk.CTkFont(family="Segoe UI", size=10),
-                    text_color="#38bdf8"
+                    text_color="#6fe3ff"
                 ).pack(anchor="w")
 
                 def cancel_cmd(rid=req_id):
@@ -4140,7 +4635,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     inner, text="Скасувати", width=100, height=30,
                     font=ctk.CTkFont(family="Segoe UI", size=11),
-                    fg_color="#1e293b", hover_color="#dc2626", corner_radius=8,
+                    fg_color="#1a1e28", hover_color="#c93a40", corner_radius=8,
                     command=cancel_cmd
                 ).pack(side="right")
 
@@ -4161,11 +4656,11 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             hdr, text=f"Усі зареєстровані користувачі Lunarix ({len(other_users)})",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#38bdf8"
+            text_color="#6fe3ff"
         ).pack(side="left")
 
         if not other_users:
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=10)
             ctk.CTkLabel(
                 card, text="Користувачів не знайдено.",
@@ -4177,7 +4672,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         for uname in other_users:
             u_low = uname.lower()
-            card = ctk.CTkFrame(self.friends_scroll, fg_color="transparent", corner_radius=14, border_width=1, border_color="#1d3557")
+            card = ctk.CTkFrame(self.friends_scroll, fg_color=BG_GLASS_CARD, corner_radius=14, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=4)
 
             inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -4186,14 +4681,14 @@ class LunarixLauncherApp(ctk.CTk):
             p_info = presence_map.get(u_low, {})
             is_on = p_info.get("is_online", False)
             st_text = p_info.get("text", "Офлайн")
-            st_color = p_info.get("color", "#64748b")
-            dot_color = "#22c55e" if is_on else "#64748b"
+            st_color = p_info.get("color", "#6b7385")
+            dot_color = "#3ddc97" if is_on else "#6b7385"
 
             head_lbl = ctk.CTkLabel(
                 inner, text="👤",
                 font=ctk.CTkFont(family="Segoe UI", size=16),
                 width=34, height=34,
-                fg_color="#1e293b", corner_radius=8
+                fg_color="#1a1e28", corner_radius=8
             )
             head_lbl.pack(side="left", padx=(0, 12))
 
@@ -4212,7 +4707,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 name_row, text=uname,
                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-                text_color="#f8fafc"
+                text_color="#ecf0f6"
             ).pack(side="left")
 
             ctk.CTkLabel(
@@ -4225,7 +4720,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     inner, text="✓ У друзях",
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                    text_color="#10b981"
+                    text_color="#3ddc97"
                 ).pack(side="right", padx=(0, 8))
 
                 def del_cmd(target=uname):
@@ -4234,7 +4729,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     inner, text="Видалити", width=80, height=28,
                     font=ctk.CTkFont(family="Segoe UI", size=11),
-                    fg_color="#1e293b", hover_color="#dc2626", corner_radius=8,
+                    fg_color="#1a1e28", hover_color="#c93a40", corner_radius=8,
                     command=del_cmd
                 ).pack(side="right")
 
@@ -4246,7 +4741,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     inner, text="✓ Прийняти заявку", width=130, height=28,
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                    fg_color="#059669", hover_color="#10b981", corner_radius=8,
+                    fg_color="#188a5c", hover_color="#1fa36e", corner_radius=8,
                     command=acc_cmd
                 ).pack(side="right")
 
@@ -4255,7 +4750,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     inner, text="⏳ Запит надіслано",
                     font=ctk.CTkFont(family="Segoe UI", size=11),
-                    text_color="#38bdf8"
+                    text_color="#6fe3ff"
                 ).pack(side="right", padx=(0, 8))
 
                 def can_cmd(rid=req_id):
@@ -4264,7 +4759,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkButton(
                     inner, text="Скасувати", width=85, height=28,
                     font=ctk.CTkFont(family="Segoe UI", size=11),
-                    fg_color="#1e293b", hover_color="#dc2626", corner_radius=8,
+                    fg_color="#1a1e28", hover_color="#c93a40", corner_radius=8,
                     command=can_cmd
                 ).pack(side="right")
 
@@ -4277,7 +4772,7 @@ class LunarixLauncherApp(ctk.CTk):
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                     fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
                     command=send_cmd
-                ).pack(side="right")
+                , text_color=ACCENT_INK).pack(side="right")
 
     def _send_friend_request_to(self, target):
         current_user = self.auth_user.get("username", "") if self.auth_user else self.alt_switcher.get_username()
@@ -4288,7 +4783,7 @@ class LunarixLauncherApp(ctk.CTk):
             ok, res = send_friend_request(current_user, target)
             if ok:
                 self.after(0, lambda: messagebox.showinfo("Запит надіслано", f"Запит у друзі гравцю '{target}' успішно надіслано!"))
-                self.after(0, self._load_friends_view)
+                self.after(0, lambda: self._load_friends_view(force=True))
             else:
                 self.after(0, lambda: messagebox.showwarning("Друзі", str(res)))
 
@@ -4307,7 +4802,7 @@ class LunarixLauncherApp(ctk.CTk):
             ok, res = accept_friend_request(req_id)
             if ok:
                 self.after(0, lambda: messagebox.showinfo("Успіх", f"Гравця '{sender_name}' додано у ваші друзі софту!"))
-                self.after(0, self._load_friends_view)
+                self.after(0, lambda: self._load_friends_view(force=True))
             else:
                 self.after(0, lambda: messagebox.showerror("Помилка", f"Не вдалося прийняти запит: {res}"))
 
@@ -4316,7 +4811,7 @@ class LunarixLauncherApp(ctk.CTk):
     def _decline_request_action(self, req_id):
         def worker():
             ok, res = decline_or_cancel_request(req_id)
-            self.after(0, self._load_friends_view)
+            self.after(0, lambda: self._load_friends_view(force=True))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -4331,7 +4826,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         def worker():
             remove_friendship(current_user, fname)
-            self.after(0, self._load_friends_view)
+            self.after(0, lambda: self._load_friends_view(force=True))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -4341,7 +4836,7 @@ class LunarixLauncherApp(ctk.CTk):
     def _init_changelog_view(self):
         self.changelog_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
 
-        top_bar = ctk.CTkFrame(self.changelog_frame, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+        top_bar = ctk.CTkFrame(self.changelog_frame, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
         top_bar.pack(fill="x", pady=(0, 10))
 
         t_in = ctk.CTkFrame(top_bar, fg_color="transparent")
@@ -4350,7 +4845,7 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             t_in, text="ІСТОРІЯ ОНОВЛЕНЬ LUNARIX CLIENT",
             font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
-            text_color="#60a5fa"
+            text_color="#dfe5ee"
         ).pack(side="left")
 
         ctk.CTkLabel(
@@ -4367,7 +4862,7 @@ class LunarixLauncherApp(ctk.CTk):
                 "ver": "v1.0.1",
                 "date": "14.11.2026",
                 "tag": "LATEST UPDATE & HOTFIX",
-                "color": "#38bdf8",
+                "color": "#6fe3ff",
                 "items": [
                     "🚀 Оновлено Fabric Loader до останньої стабільної версії 0.20.1 та Sponge-Mixin 0.17.5.",
                     "⚡ Оновлено Sodium (0.8.15-beta.1): виправлено сумісність із Sodium Extra, Fabric Language Kotlin та іншими модами 1.21.11.",
@@ -4388,7 +4883,7 @@ class LunarixLauncherApp(ctk.CTk):
                 "ver": "v1.0.0",
                 "date": "14.11.2026",
                 "tag": "GLOBAL UPDATE",
-                "color": "#38bdf8",
+                "color": "#6fe3ff",
                 "items": [
                     "✨ Повноцінна інтеграція з Globals на базі Supabase Cloud.",
                     "⚡ Система Actions: встановлення міток у світі по бінду клавіші з ніком, головою скіна та відстанню.",
@@ -4406,7 +4901,7 @@ class LunarixLauncherApp(ctk.CTk):
                 "ver": "v1.0.0",
                 "date": "13.11.2026",
                 "tag": "RELEASE",
-                "color": "#10b981",
+                "color": "#3ddc97",
                 "items": [
                     "🚀 Офіційний реліз Lunarix Client для Fabric 1.21.11.",
                     "💎 Преміальний дизайн інтерфейсу в стилі Glassmorphism (матове скло).",
@@ -4418,7 +4913,7 @@ class LunarixLauncherApp(ctk.CTk):
         ]
 
         for entry in changelogs:
-            card = ctk.CTkFrame(scroll, fg_color="transparent", corner_radius=16, border_width=1, border_color="#1e293b")
+            card = ctk.CTkFrame(scroll, fg_color=BG_GLASS_CARD, corner_radius=16, border_width=0, border_color="#232936")
             card.pack(fill="x", padx=4, pady=6)
 
             ch_top = ctk.CTkFrame(card, fg_color="transparent")
@@ -4427,13 +4922,13 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 ch_top, text=entry["ver"],
                 font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(side="left", padx=(0, 10))
 
             tag_lbl = ctk.CTkLabel(
                 ch_top, text=f" {entry['tag']} ",
                 font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-                fg_color="#1e293b", text_color=entry["color"], corner_radius=6
+                fg_color="#1a1e28", text_color=entry["color"], corner_radius=6
             )
             tag_lbl.pack(side="left", padx=(0, 10))
 
@@ -4450,7 +4945,7 @@ class LunarixLauncherApp(ctk.CTk):
                 ctk.CTkLabel(
                     ch_body, text=f"•  {item}",
                     font=ctk.CTkFont(family="Segoe UI", size=12),
-                    text_color="#e2e8f0", wraplength=640, justify="left"
+                    text_color="#ecf0f6", wraplength=640, justify="left"
                 ).pack(anchor="w", pady=2)
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -4462,28 +4957,29 @@ class LunarixLauncherApp(ctk.CTk):
         scroll.pack(fill="both", expand=True)
 
         header = ctk.CTkFrame(scroll, fg_color="transparent")
-        header.pack(fill="x", pady=(2, 8))
+        header.pack(fill="x", pady=(2, 10))
         ctk.CTkLabel(
             header, text=self.tr("profile_title"),
-            font=ctk.CTkFont(family="Segoe UI", size=22, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=26, weight=DISPLAY_WEIGHT),
             text_color=TEXT_WHITE
         ).pack(anchor="w")
         ctk.CTkLabel(
             header, text=self.tr("profile_subtitle"),
-            font=ctk.CTkFont(family="Segoe UI", size=11),
+            font=ui_font(size=11),
             text_color=TEXT_MUTED, wraplength=640, justify="left"
         ).pack(anchor="w", pady=(2, 0))
 
+        # Main Profile & Avatar Card
         card = ctk.CTkFrame(
-            scroll, fg_color="transparent",
-            corner_radius=18, border_width=1, border_color=BORDER_GLOW
+            scroll, fg_color=BG_GLASS_CARD,
+            corner_radius=18, border_width=0, border_color=BORDER_GLOW
         )
         card.pack(fill="x", pady=6)
 
         top = ctk.CTkFrame(card, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(16, 8))
+        top.pack(fill="x", padx=16, pady=16)
 
-        self.profile_avatar_lbl = ctk.CTkLabel(top, text="", width=96, height=96)
+        self.profile_avatar_lbl = ctk.CTkLabel(top, text="", width=84, height=84)
         self.profile_avatar_lbl.pack(side="left", padx=(0, 16))
 
         top_right = ctk.CTkFrame(top, fg_color="transparent")
@@ -4491,77 +4987,81 @@ class LunarixLauncherApp(ctk.CTk):
 
         ctk.CTkLabel(
             top_right, text=self.tr("profile_display_name"),
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold")
+            font=ui_font(size=12, weight="bold")
         ).pack(anchor="w")
         self.profile_name_entry = ctk.CTkEntry(
-            top_right, height=36, font=ctk.CTkFont(family="Segoe UI", size=13),
-            fg_color=BG_GLASS_CARD, border_color=BORDER_GLASS, corner_radius=10,
+            top_right, height=36, font=ui_font(size=13),
+            fg_color=BG_GLASS_INNER, border_color=BORDER_GLASS, corner_radius=10,
             placeholder_text=self.tr("profile_display_name")
         )
-        self.profile_name_entry.pack(fill="x", pady=(4, 10))
+        self.profile_name_entry.pack(fill="x", pady=(4, 6))
 
         self.profile_account_lbl = ctk.CTkLabel(
             top_right, text="",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
+            font=ui_font(size=11),
             text_color=TEXT_MUTED, anchor="w", justify="left"
         )
-        self.profile_account_lbl.pack(fill="x")
+        self.profile_account_lbl.pack(fill="x", pady=(0, 8))
 
-        avatar_row = ctk.CTkFrame(card, fg_color="transparent")
-        avatar_row.pack(fill="x", padx=16, pady=(0, 14))
+        avatar_btn_row = ctk.CTkFrame(top_right, fg_color="transparent")
+        avatar_btn_row.pack(fill="x")
+
         ctk.CTkButton(
-            avatar_row, text=self.tr("profile_pick_avatar"), width=160, height=34,
-            fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=10,
+            avatar_btn_row, text=self.tr("profile_pick_avatar"), width=150, height=32,
+            font=ui_font(size=11, weight="bold"),
+            fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8,
             command=self._profile_pick_avatar
-        ).pack(side="left", padx=(0, 8))
+        , text_color=ACCENT_INK).pack(side="left", padx=(0, 8))
         ctk.CTkButton(
-            avatar_row, text=self.tr("profile_remove_avatar"), width=120, height=34,
-            fg_color=BG_GLASS_CARD, hover_color="#16304f", corner_radius=10,
-            border_width=1, border_color=BORDER_GLASS,
+            avatar_btn_row, text=self.tr("profile_remove_avatar"), width=120, height=34,
+            fg_color=BG_RAISED, hover_color=BG_HOVER, corner_radius=10,
+            border_width=0, border_color=BORDER_GLASS,
             command=self._profile_remove_avatar
         ).pack(side="left")
 
+        # Cosmetics card
         cos_card = ctk.CTkFrame(
-            scroll, fg_color="transparent",
-            corner_radius=18, border_width=1, border_color=BORDER_GLOW
+            scroll, fg_color=BG_GLASS_CARD,
+            corner_radius=18, border_width=0, border_color=BORDER_GLOW
         )
         cos_card.pack(fill="x", pady=6)
         ctk.CTkLabel(
             cos_card, text=self.tr("profile_cosmetics"),
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold")
+            font=ui_font(size=13, weight="bold"),
+            text_color=TEXT_WHITE
         ).pack(anchor="w", padx=16, pady=(12, 6))
 
         self.profile_share_cb = ctk.CTkCheckBox(
             cos_card, text=self.tr("profile_share_cosmetics"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
+            font=ui_font(size=12),
             text_color=TEXT_BRIGHT
         )
         self.profile_share_cb.pack(anchor="w", padx=16, pady=4)
 
         self.profile_see_cb = ctk.CTkCheckBox(
             cos_card, text=self.tr("profile_see_cosmetics"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
+            font=ui_font(size=12),
             text_color=TEXT_BRIGHT
         )
         self.profile_see_cb.pack(anchor="w", padx=16, pady=(4, 12))
 
         # ── ACCOUNT ADMIN & SECURITY CARD ────────────────────────────────────
         sec_card = ctk.CTkFrame(
-            scroll, fg_color="#0b162c",
-            corner_radius=18, border_width=1, border_color="#1e293b"
+            scroll, fg_color="#12151c",
+            corner_radius=18, border_width=0, border_color="#232936"
         )
         sec_card.pack(fill="x", pady=6)
 
         ctk.CTkLabel(
             sec_card, text="Керування системним акаунтом",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#f8fafc"
+            text_color="#ecf0f6"
         ).pack(anchor="w", padx=16, pady=(12, 4))
 
         self.profile_rename_status_lbl = ctk.CTkLabel(
             sec_card, text="",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#38bdf8", wraplength=600, justify="left"
+            text_color="#6fe3ff", wraplength=600, justify="left"
         )
         self.profile_rename_status_lbl.pack(anchor="w", padx=16, pady=(0, 6))
 
@@ -4571,31 +5071,31 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkButton(
             admin_btns_row, text="🔑 Змінити пароль",
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#142c54", hover_color="#1e4078", corner_radius=10, height=36,
+            fg_color="#1a1e28", hover_color="#232936", corner_radius=10, height=36,
             command=self._show_change_password_modal
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 8))
 
         ctk.CTkButton(
             admin_btns_row, text="📝 Запросити зміну юзернейма в адміна",
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#142c54", hover_color="#1e4078", corner_radius=10, height=36,
+            fg_color="#1a1e28", hover_color="#232936", corner_radius=10, height=36,
             command=self._show_rename_request_modal
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 8))
 
         ctk.CTkButton(
             admin_btns_row, text="🗑️ Видалити акаунт (код з пошти)",
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#3f1319", hover_color="#dc2626", text_color="#f87171", corner_radius=10, height=36,
+            fg_color="#2a1218", hover_color="#c93a40", text_color="#ff7a85", corner_radius=10, height=36,
             command=self._start_account_deletion_flow
         ).pack(side="left")
 
         ctk.CTkButton(
             scroll, text=self.tr("profile_save"),
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            font=ui_font(size=13, weight="bold"),
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
-            height=42, corner_radius=12,
+            height=40, corner_radius=10,
             command=self._profile_save
-        ).pack(fill="x", pady=(10, 14))
+        , text_color=ACCENT_INK).pack(fill="x", pady=(10, 14))
 
         self._refresh_profile_view()
 
@@ -4608,7 +5108,7 @@ class LunarixLauncherApp(ctk.CTk):
         popup = ctk.CTkToplevel(self)
         popup.title("Зміна паролю акаунта")
         popup.geometry("380x300")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -4617,7 +5117,7 @@ class LunarixLauncherApp(ctk.CTk):
         py = self.winfo_y() + (self.winfo_height() - 300) // 2
         popup.geometry(f"+{px}+{py}")
 
-        ctk.CTkLabel(popup, text="ЗМІНА ПАРОЛЮ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#60a5fa").pack(pady=(16, 2))
+        ctk.CTkLabel(popup, text="ЗМІНА ПАРОЛЮ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#dfe5ee").pack(pady=(16, 2))
         ctk.CTkLabel(popup, text=f"Акаунт: {curr_user}\n(Введіть новий пароль для збереження)", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 12))
 
         f = ctk.CTkFrame(popup, fg_color="transparent")
@@ -4626,15 +5126,15 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(f, text="Новий пароль (від 4 символів)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
         p1_row = ctk.CTkFrame(f, fg_color="transparent")
         p1_row.pack(fill="x", pady=(0, 8))
-        p1 = ctk.CTkEntry(p1_row, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Введіть новий пароль", corner_radius=10, fg_color="#040914", border_color="#1e293b")
+        p1 = ctk.CTkEntry(p1_row, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Введіть новий пароль", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
         p1.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        eye_btn1 = ctk.CTkButton(p1_row, text="👁", width=34, height=34, fg_color="#142c54", hover_color="#1e4078", corner_radius=8,
+        eye_btn1 = ctk.CTkButton(p1_row, text="👁", width=34, height=34, fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
                                  command=lambda: p1.configure(show="" if p1.cget("show") == "•" else "•"))
         eye_btn1.pack(side="right")
 
         ctk.CTkLabel(f, text="Повторіть новий пароль", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        p2 = ctk.CTkEntry(f, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Повторіть новий пароль", corner_radius=10, fg_color="#040914", border_color="#1e293b")
+        p2 = ctk.CTkEntry(f, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Повторіть новий пароль", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
         p2.pack(fill="x", pady=(0, 14))
 
         def _do_change():
@@ -4653,7 +5153,7 @@ class LunarixLauncherApp(ctk.CTk):
             else:
                 messagebox.showerror("Помилка", str(msg), parent=popup)
 
-        ctk.CTkButton(popup, text="ЗБЕРЕГТИ ПАРОЛЬ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_do_change).pack(fill="x", padx=24)
+        ctk.CTkButton(popup, text="ЗБЕРЕГТИ ПАРОЛЬ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_do_change, text_color=ACCENT_INK).pack(fill="x", padx=24)
 
     def _show_rename_request_modal(self):
         curr_user = (self.auth_user or {}).get("username") or self.config_data.get("username")
@@ -4664,7 +5164,7 @@ class LunarixLauncherApp(ctk.CTk):
         popup = ctk.CTkToplevel(self)
         popup.title("Запит на зміну юзернейма")
         popup.geometry("420x280")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -4673,18 +5173,18 @@ class LunarixLauncherApp(ctk.CTk):
         py = self.winfo_y() + (self.winfo_height() - 280) // 2
         popup.geometry(f"+{px}+{py}")
 
-        ctk.CTkLabel(popup, text="ЗАПИТ НА ЗМІНУ ЮЗЕРНЕЙМА", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#60a5fa").pack(pady=(16, 2))
+        ctk.CTkLabel(popup, text="ЗАПИТ НА ЗМІНУ ЮЗЕРНЕЙМА", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#dfe5ee").pack(pady=(16, 2))
         ctk.CTkLabel(popup, text=f"Поточний нікнейм акаунта: {curr_user}\n(Адміністратор розгляне та підтвердить запит)", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 12))
 
         f = ctk.CTkFrame(popup, fg_color="transparent")
         f.pack(fill="x", padx=24)
 
         ctk.CTkLabel(f, text="Бажаний новий юзернейм", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        new_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Новий нікнейм (від 3 символів)", corner_radius=10, fg_color="#040914", border_color="#1e293b")
+        new_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Новий нікнейм (від 3 символів)", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
         new_entry.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(f, text="Причина зміни (для адміна)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        reason_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Чому бажаєте змінити нікнейм", corner_radius=10, fg_color="#040914", border_color="#1e293b")
+        reason_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Чому бажаєте змінити нікнейм", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
         reason_entry.pack(fill="x", pady=(0, 14))
 
         def _submit():
@@ -4701,7 +5201,7 @@ class LunarixLauncherApp(ctk.CTk):
             else:
                 messagebox.showerror("Помилка", str(msg), parent=popup)
 
-        ctk.CTkButton(popup, text="НАДІСЛАТИ ЗАПИТ АДМІНІСТРАТОРУ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_submit).pack(fill="x", padx=24)
+        ctk.CTkButton(popup, text="НАДІСЛАТИ ЗАПИТ АДМІНІСТРАТОРУ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_submit, text_color=ACCENT_INK).pack(fill="x", padx=24)
 
     def _start_account_deletion_flow(self):
         curr_user = (self.auth_user or {}).get("username")
@@ -4723,7 +5223,7 @@ class LunarixLauncherApp(ctk.CTk):
         popup = ctk.CTkToplevel(self)
         popup.title("Підтвердження видалення акаунта")
         popup.geometry("380x240")
-        popup.configure(fg_color="#070e1c")
+        popup.configure(fg_color="#0c0f14")
         popup.attributes("-topmost", True)
         popup.resizable(False, False)
 
@@ -4732,10 +5232,10 @@ class LunarixLauncherApp(ctk.CTk):
         py = self.winfo_y() + (self.winfo_height() - 240) // 2
         popup.geometry(f"+{px}+{py}")
 
-        ctk.CTkLabel(popup, text="ПІДТВЕРДЖЕННЯ ВИДАЛЕННЯ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#f87171").pack(pady=(18, 4))
+        ctk.CTkLabel(popup, text="ПІДТВЕРДЖЕННЯ ВИДАЛЕННЯ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#ff7a85").pack(pady=(18, 4))
         ctk.CTkLabel(popup, text=f"Код підтвердження надіслано на вашу пошту.\nВведіть 6 цифр для остаточного видалення {curr_user}:", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 14))
 
-        code_entry = ctk.CTkEntry(popup, height=36, font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), placeholder_text="Введіть 6-значний код", corner_radius=10, fg_color="#040914", border_color="#f87171")
+        code_entry = ctk.CTkEntry(popup, height=36, font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), placeholder_text="Введіть 6-значний код", corner_radius=10, fg_color="#0c0f14", border_color="#ff7a85")
         code_entry.pack(fill="x", padx=24, pady=(0, 16))
         code_entry.focus()
 
@@ -4751,7 +5251,7 @@ class LunarixLauncherApp(ctk.CTk):
             else:
                 messagebox.showerror("Помилка", str(del_msg), parent=popup)
 
-        ctk.CTkButton(popup, text="ОСТАТОЧНО ВИДАЛИТИ АКАУНТ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color="#dc2626", hover_color="#b91c1c", height=38, corner_radius=10, command=_do_del).pack(fill="x", padx=24)
+        ctk.CTkButton(popup, text="ОСТАТОЧНО ВИДАЛИТИ АКАУНТ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color="#e5484d", hover_color="#c93a40", height=38, corner_radius=10, command=_do_del).pack(fill="x", padx=24)
 
     def _profile_avatar_image(self, path, size=96):
         try:
@@ -4860,8 +5360,8 @@ class LunarixLauncherApp(ctk.CTk):
 
         def glass_card(parent):
             return ctk.CTkFrame(
-                parent, fg_color="transparent",
-                corner_radius=18, border_width=1, border_color="#1e293b"
+                parent, fg_color=BG_GLASS_CARD,
+                corner_radius=18, border_width=0, border_color="#232936"
             )
 
         card_lang = glass_card(scroll)
@@ -4876,8 +5376,8 @@ class LunarixLauncherApp(ctk.CTk):
         self.lang_seg = ctk.CTkSegmentedButton(
             card_lang,
             values=["Українська", "English", "Русский"],
-            selected_color=ACCENT_BLUE,
-            selected_hover_color=ACCENT_BLUE_HOVER,
+            selected_color=SEG_SELECTED,
+            selected_hover_color=SEG_SELECTED_HOVER,
             command=self._on_language_select
         )
         self.lang_seg.set(current_lang_str)
@@ -4901,7 +5401,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.gamedir_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.btn_s_browse_dir = ctk.CTkButton(
             d_row, text=self.tr("browse"), width=80, height=34,
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
             command=self._browse_gamedir
         )
         self.btn_s_browse_dir.pack(side="right")
@@ -4949,13 +5449,13 @@ class LunarixLauncherApp(ctk.CTk):
         self.java_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.btn_s_auto_java = ctk.CTkButton(
             j_row, text=self.tr("auto"), width=55, height=34,
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
             command=self._autodetect_java
         )
         self.btn_s_auto_java.pack(side="right")
         self.btn_s_browse_java = ctk.CTkButton(
             j_row, text=self.tr("browse"), width=80, height=34,
-            fg_color=BG_GLASS_INNER, hover_color="#182c4d", corner_radius=10,
+            fg_color=BG_GLASS_INNER, hover_color="#232936", corner_radius=10,
             command=self._browse_java
         )
         self.btn_s_browse_java.pack(side="right", padx=(0, 6))
@@ -5033,7 +5533,7 @@ class LunarixLauncherApp(ctk.CTk):
             fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
             height=42, corner_radius=12,
             command=self._save_settings_action
-        )
+        , text_color=ACCENT_INK)
         self.btn_save_settings.pack(fill="x", pady=(10, 10))
 
         # Clear launcher data & cache card
@@ -5043,7 +5543,7 @@ class LunarixLauncherApp(ctk.CTk):
         ctk.CTkLabel(
             card_clear, text="Сховище даних (Program Files / lunarix launcher)",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#f87171"
+            text_color="#ff7a85"
         ).pack(anchor="w", padx=16, pady=(12, 2))
 
         ctk.CTkLabel(
@@ -5056,7 +5556,7 @@ class LunarixLauncherApp(ctk.CTk):
             card_clear,
             text=self.tr("settings_clear_data"),
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color="#991b1b", hover_color="#dc2626",
+            fg_color="#3a1519", hover_color="#c93a40",
             height=38, corner_radius=10,
             command=self._clear_data_action
         )
@@ -5076,6 +5576,10 @@ class LunarixLauncherApp(ctk.CTk):
             self._retranslate_ui()
 
     def _retranslate_ui(self):
+        if hasattr(self, "download_title_lbl"):
+            self.download_title_lbl.configure(text=self.tr("tab_download").upper())
+        if hasattr(self, "home_title_lbl"):
+            self.home_title_lbl.configure(text=self.tr("tab_home").upper())
         for tab_id, lang_key, _ in self.tab_defs:
             if tab_id in self.nav_btns:
                 self.nav_btns[tab_id].configure(text=self.tr(lang_key))
@@ -5121,6 +5625,7 @@ class LunarixLauncherApp(ctk.CTk):
             getattr(self, 'resourcepacks_frame', None),
             getattr(self, 'friends_frame', None),
             getattr(self, 'mods_frame', None),
+            getattr(self, 'download_frame', None),
             getattr(self, 'changelog_frame', None),
             getattr(self, 'settings_frame', None)
         ]
@@ -5154,13 +5659,23 @@ class LunarixLauncherApp(ctk.CTk):
         self.chat_frame.pack(fill="both", expand=True)
         self._load_chat_view()
 
+    def _show_download(self):
+        self._select_tab("download")
+        self._hide_all_tabs()
+        self.download_frame.pack(fill="both", expand=True)
+
     def _show_mods(self):
         self._select_tab("mods")
         self._hide_all_tabs()
         self.mods_frame.pack(fill="both", expand=True)
         self._refresh_game_state()
-        self._load_modrinth_page()
-        self._load_curseforge_mods_page()
+        cur_subtab = self.mods_tabview.get()
+        if "Modrinth" in cur_subtab:
+            self._load_modrinth_page()
+        elif "CurseForge" in cur_subtab:
+            self._load_curseforge_mods_page()
+        else:
+            self._refresh_installed_mods_list()
 
     def _show_configs(self):
         self._select_tab("configs")
@@ -5172,9 +5687,13 @@ class LunarixLauncherApp(ctk.CTk):
         self._select_tab("resourcepacks")
         self._hide_all_tabs()
         self.resourcepacks_frame.pack(fill="both", expand=True)
-        self._load_community_resourcepacks()
-        self._load_rp_modrinth_page()
-        self._load_rp_curseforge_page()
+        cur_rp_tab = self.rp_tabview.get()
+        if "Modrinth" in cur_rp_tab:
+            self._load_rp_modrinth_page()
+        elif "CurseForge" in cur_rp_tab:
+            self._load_rp_curseforge_page()
+        else:
+            self._load_community_resourcepacks()
 
     def _show_friends(self):
         self._select_tab("friends")
@@ -5270,9 +5789,9 @@ class LunarixLauncherApp(ctk.CTk):
             self.home_main_btn.configure(
                 state="normal",
                 text="🔒  УВІЙДІТЬ ДЛЯ ЗАПУСКУ",
-                fg_color="#334155",
-                hover_color="#475569"
-            )
+                fg_color="#283041",
+                hover_color="#323a4d"
+            , text_color=TEXT_WHITE)
             self._update_progress(0, "Потрібно увійти в Supabase акаунт")
             return
 
@@ -5282,9 +5801,9 @@ class LunarixLauncherApp(ctk.CTk):
                     self.home_main_btn.configure(
                         state="normal",
                         text=self.tr("btn_update_client"),
-                        fg_color="#0284c7",
-                        hover_color="#0369a1"
-                    )
+                        fg_color="#3dd6ff",
+                        hover_color="#22c3f0"
+                    , text_color=ACCENT_INK)
                     ver = (self.client_update_info or {}).get("version", "")
                     status_text = f"Доступне оновлення клієнта ({ver})!" if ver else "Доступне оновлення клієнта!"
                     self._update_progress(0, status_text)
@@ -5294,7 +5813,7 @@ class LunarixLauncherApp(ctk.CTk):
                         text=self.tr("btn_play"),
                         fg_color=ACCENT_BLUE,
                         hover_color=ACCENT_BLUE_HOVER
-                    )
+                    , text_color=ACCENT_INK)
                     self._update_progress(0, "")
 
             self.mods_locked_card.pack_forget()
@@ -5305,9 +5824,9 @@ class LunarixLauncherApp(ctk.CTk):
                 self.home_main_btn.configure(
                     state="normal",
                     text=self.tr("btn_download"),
-                    fg_color="#0284c7",
-                    hover_color="#0369a1"
-                )
+                    fg_color="#3dd6ff",
+                    hover_color="#22c3f0"
+                , text_color=ACCENT_INK)
                 self._update_progress(0, self.tr("status_need_dl"))
 
             self.mods_unlocked_container.pack_forget()
@@ -5330,7 +5849,7 @@ class LunarixLauncherApp(ctk.CTk):
         for jar in sorted(jars):
             row = ctk.CTkFrame(
                 self.installed_scroll, fg_color=BG_GLASS_CARD,
-                corner_radius=10, border_width=1, border_color=BORDER_GLASS
+                corner_radius=10, border_width=0, border_color=BORDER_GLASS
             )
             row.pack(fill="x", padx=4, pady=3)
 
@@ -5349,26 +5868,38 @@ class LunarixLauncherApp(ctk.CTk):
                 text_color=TEXT_MUTED
             ).pack(side="right", padx=12)
 
+    def _on_mods_subtab_changed(self, tab_name=None):
+        tab_name = tab_name or self.mods_tabview.get()
+        if "Modrinth" in tab_name:
+            self._load_modrinth_page()
+        elif "CurseForge" in tab_name:
+            self._load_curseforge_mods_page()
+        else:
+            self._refresh_installed_mods_list()
+
     # ══════════════════════════════════════════════════════════════════════════
     #  Modrinth Search & Install
     # ══════════════════════════════════════════════════════════════════════════
     def _on_modrinth_search_submit(self):
         self.mr_query = self.mr_search_entry.get().strip()
         self.mr_page = 0
-        self._load_modrinth_page()
+        self._load_modrinth_page(force=True)
 
     def _on_page_prev(self):
         if self.mr_page > 0:
             self.mr_page -= 1
-            self._load_modrinth_page()
+            self._load_modrinth_page(force=True)
 
     def _on_page_next(self):
         max_page = max(0, (self.mr_total - 1) // self.mr_limit)
         if self.mr_page < max_page:
             self.mr_page += 1
-            self._load_modrinth_page()
+            self._load_modrinth_page(force=True)
 
-    def _load_modrinth_page(self):
+    def _load_modrinth_page(self, force=False):
+        if not force and self._modrinth_mods_loaded and len(self.modrinth_scroll.winfo_children()) > 0:
+            return
+
         for widget in self.modrinth_scroll.winfo_children():
             widget.destroy()
 
@@ -5382,6 +5913,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         def worker():
             hits, total = search_modrinth_mods(query=self.mr_query, limit=self.mr_limit, offset=offset)
+            self._modrinth_mods_loaded = True
             self.after(0, lambda: self._render_modrinth_page(hits, total, loading_lbl))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5411,7 +5943,7 @@ class LunarixLauncherApp(ctk.CTk):
 
             card = ctk.CTkFrame(
                 self.modrinth_scroll, fg_color=BG_GLASS_CARD,
-                corner_radius=12, border_width=1, border_color=BORDER_GLASS
+                corner_radius=12, border_width=0, border_color=BORDER_GLASS
             )
             card.pack(fill="x", padx=4, pady=4)
 
@@ -5435,7 +5967,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 title_box, text=title,
                 font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-                text_color="#60a5fa"
+                text_color="#dfe5ee"
             ).pack(anchor="w")
             ctk.CTkLabel(
                 title_box, text=f"⬇ {dls:,} downloads",
@@ -5459,7 +5991,7 @@ class LunarixLauncherApp(ctk.CTk):
                 fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
                 corner_radius=10,
                 command=lambda s=slug: self._install_modrinth_mod(s)
-            ).pack(side="left")
+            , text_color=ACCENT_INK).pack(side="left")
 
     def _install_modrinth_mod(self, slug):
         mods_dir = os.path.join(self.config_data.get("game_dir", ""), "mods")
@@ -5485,20 +6017,23 @@ class LunarixLauncherApp(ctk.CTk):
     def _on_curseforge_mods_search_submit(self):
         self.cf_query = self.cf_search_entry.get().strip()
         self.cf_page = 0
-        self._load_curseforge_mods_page()
+        self._load_curseforge_mods_page(force=True)
 
     def _on_cf_page_prev(self):
         if self.cf_page > 0:
             self.cf_page -= 1
-            self._load_curseforge_mods_page()
+            self._load_curseforge_mods_page(force=True)
 
     def _on_cf_page_next(self):
         max_page = max(0, (self.cf_total - 1) // self.cf_limit)
         if self.cf_page < max_page:
             self.cf_page += 1
-            self._load_curseforge_mods_page()
+            self._load_curseforge_mods_page(force=True)
 
-    def _load_curseforge_mods_page(self):
+    def _load_curseforge_mods_page(self, force=False):
+        if not force and self._curseforge_mods_loaded and len(self.curseforge_scroll.winfo_children()) > 0:
+            return
+
         for widget in self.curseforge_scroll.winfo_children():
             widget.destroy()
 
@@ -5512,6 +6047,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         def worker():
             hits, total = search_curseforge_mods(query=self.cf_query, limit=self.cf_limit, offset=offset)
+            self._curseforge_mods_loaded = True
             self.after(0, lambda: self._render_curseforge_mods_page(hits, total, loading_lbl))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5542,7 +6078,7 @@ class LunarixLauncherApp(ctk.CTk):
 
             card = ctk.CTkFrame(
                 self.curseforge_scroll, fg_color=BG_GLASS_CARD,
-                corner_radius=12, border_width=1, border_color=BORDER_GLASS
+                corner_radius=12, border_width=0, border_color=BORDER_GLASS
             )
             card.pack(fill="x", padx=4, pady=4)
 
@@ -5566,7 +6102,7 @@ class LunarixLauncherApp(ctk.CTk):
             ctk.CTkLabel(
                 title_box, text=title,
                 font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-                text_color="#f97316"
+                text_color="#ff8a3d"
             ).pack(anchor="w")
             ctk.CTkLabel(
                 title_box, text=f"🔥 CurseForge · ⬇ {dls:,} downloads",
@@ -5587,7 +6123,7 @@ class LunarixLauncherApp(ctk.CTk):
                 text="Встановити",
                 width=120, height=28,
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                fg_color="#ea580c", hover_color="#f97316",
+                fg_color="#e0712c", hover_color="#c95f22",
                 corner_radius=10,
                 command=lambda mid=mod_id, t=title: self._install_curseforge_mod(mid, t)
             ).pack(side="left")
@@ -5655,7 +6191,7 @@ class LunarixLauncherApp(ctk.CTk):
                 self.after(0, lambda: messagebox.showinfo("Готово", self.tr("download_done")))
             except Exception as e:
                 self._log(f"[-] Помилка завантаження: {e}")
-                self.after(0, lambda: messagebox.showerror("Помилка", f"{e}"))
+                self.after(0, lambda error=e: messagebox.showerror("Помилка", str(error)))
             finally:
                 self.is_busy = False
                 self.after(0, lambda: self._update_progress(0, ""))
@@ -5677,7 +6213,7 @@ class LunarixLauncherApp(ctk.CTk):
                 self.after(0, lambda: messagebox.showinfo("Готово", "Клієнт успішно оновлено!"))
             except Exception as e:
                 self._log(f"[-] Помилка оновлення клієнта: {e}")
-                self.after(0, lambda: messagebox.showerror("Помилка", f"{e}"))
+                self.after(0, lambda error=e: messagebox.showerror("Помилка", str(error)))
             finally:
                 self.is_busy = False
                 self.after(0, lambda: self._update_progress(0, ""))
@@ -5699,9 +6235,9 @@ class LunarixLauncherApp(ctk.CTk):
                 self.home_main_btn.configure(
                     state="normal",
                     text=self.tr("btn_running"),
-                    fg_color="#dc2626",
-                    hover_color="#b91c1c"
-                )
+                    fg_color="#e5484d",
+                    hover_color="#c93a40"
+                , text_color=TEXT_WHITE)
                 self._update_progress(0, self.tr("status_client_running"))
             self.after(0, _set_running)
 
@@ -5726,7 +6262,7 @@ class LunarixLauncherApp(ctk.CTk):
                     save_config(self.config_data)
             except Exception as e:
                 self._log(f"[-] Помилка: {e}")
-                self.after(0, lambda: self._update_progress(0, f"Помилка: {e}"))
+                self.after(0, lambda error=e: self._update_progress(0, f"Помилка: {error}"))
                 self.after(0, self._on_game_exit)
 
         threading.Thread(target=worker, daemon=True).start()
