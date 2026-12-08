@@ -1,5 +1,6 @@
 ﻿LOCALES = {
     "uk": {
+        "tab_download": "Завантажити",
         "title": "Lunarix Client Launcher · 1.21.11",
         "tab_home": "Головна",
         "tab_profile": "Профіль",
@@ -77,6 +78,7 @@
         "empty_mods": "Папка mods/ порожня"
     },
     "en": {
+        "tab_download": "Download",
         "title": "Lunarix Client Launcher · 1.21.11",
         "tab_home": "Home",
         "tab_profile": "Profile",
@@ -154,6 +156,7 @@
         "empty_mods": "The mods/ folder is empty"
     },
     "ru": {
+        "tab_download": "Скачать",
         "title": "Lunarix Client Launcher · 1.21.11",
         "tab_home": "Главная",
         "tab_profile": "Профиль",

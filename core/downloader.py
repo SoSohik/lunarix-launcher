@@ -597,7 +597,7 @@ def _download_file(url, target_path, progress_cb=None, expected_size=0, timeout=
                 pass
         raise
 
-LAUNCHER_VERSION = "2.2"
+LAUNCHER_VERSION = "2.2.1"
 
 def is_newer_version(remote, current):
     """Перевіряє, чи віддалена версія новіша за поточну."""
