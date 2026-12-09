@@ -1,0 +1,399 @@
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const settingsForm = $("settings-form");
+  const authForm = $("auth-form");
+  const state = {
+    bridge: false, busy: "initializing", running: false, installing: false,
+    cancelRequested: false, account: null, subscription: null, settings: null,
+    client: { installed: false, version: null }, clientKnown: false,
+    manifest: null, authMode: "login", logs: [], dirty: false, unlisten: []
+  };
+  const text = (id, value) => { $(id).textContent = String(value ?? "—"); };
+  const scalar = (value, fallback = "—") =>
+    ["string", "number"].includes(typeof value) ? String(value).slice(0, 256) : fallback;
+  const locked = () => !state.bridge || Boolean(state.busy) || state.running;
+  const entitled = () => Boolean(state.account && state.subscription?.active === true);
+
+  // Only curated UI messages reach alerts; backend errors can contain URLs/tokens.
+  function safeError(error) {
+    const value = typeof error === "string" ? error : String(error?.message || "");
+    if (/cancel|скасован/i.test(value)) return "Операцію скасовано.";
+    if (/акаунт\s+уже\s+існує|(?:user|account|email).*already.*(?:registered|exists)|already.*registered|user_already_exists|email_exists|duplicate.*email/i.test(value)) return "акаунт уже існує";
+    if (/invalid.login|invalid.credentials|invalid password|невірн/i.test(value)) return "Перевір пошту й пароль та спробуй ще раз.";
+    if (/email.*confirm|confirm.*email/i.test(value)) return "Підтвердь електронну пошту й повтори вхід.";
+    if (/subscription|entitlement|підписк/i.test(value)) return "Немає підтвердженої активної підписки. Перевір доступ у вкладці «Акаунт».";
+    if (/expired|unauthorized|jwt|session|сесі/i.test(value)) return "Сесію не вдалося підтвердити. Увійди в акаунт ще раз.";
+    if (/network|connect|timeout|fetch|dns|мереж/i.test(value)) return "Не вдалося з’єднатися із сервером. Перевір інтернет і повтори дію.";
+    if (/java/i.test(value)) return "Не вдалося запустити Java. Перевір шлях у налаштуваннях.";
+    if (/space|disk|permission|access.denied/i.test(value)) return "Перевір вільне місце й доступ до папки гри.";
+    return "Не вдалося виконати дію. Перевір з’єднання й налаштування та спробуй ще раз.";
+  }
+  function redact(value) {
+    return String(value ?? "")
+      .replace(/(?:Bearer\s+)[^\s"',;]+/gi, "Bearer [приховано]")
+      .replace(/((?:authorization|proxy-authorization)\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s"',;}]+/gi, "$1[приховано]")
+      .replace(/((?:access[_-]?token|refresh[_-]?token|token|api[_-]?key|apikey|password|passwd|secret|service[_-]?role|--accessToken)\s*["']?\s*[:= ]\s*["']?)[^\s"'&,;}]+/gi, "$1[приховано]")
+      .replace(/https?:\/\/[^\s"'<>]+/gi, (url) => url.replace(/\/\/[^/@\s]+:[^/@\s]+@/, "//[приховано]@").replace(/[?#].*$/, "?[приховано]"))
+      .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[приховано]")
+      .replace(/[A-Za-z0-9_+/=-]{40,}(?:\.[A-Za-z0-9_+/=-]+)*/g, "[приховано]")
+      .slice(0, 2000);
+  }
+  function notify(message, success = false) {
+    text("notice-text", message);
+    $("notice").classList.toggle("success", success);
+    $("notice").hidden = false;
+  }
+  function log(message) {
+    state.logs.push(`[${new Date().toLocaleTimeString("uk-UA")}] ${redact(message)}`);
+    if (state.logs.length > 300) state.logs.shift();
+    const output = $("log-output");
+    const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+    output.textContent = state.logs.join("\n");
+    text("log-count", state.logs.length);
+    if (atBottom) output.scrollTop = output.scrollHeight;
+  }
+  function tab(name) {
+    if (!["home", "settings", "account"].includes(name)) return;
+    for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== `page-${name}`;
+    for (const button of document.querySelectorAll("nav [data-tab]")) {
+      const selected = button.dataset.tab === name;
+      button.classList.toggle("active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    text("breadcrumb", { home: "Головна", settings: "Налаштування", account: "Акаунт" }[name]);
+  }
+  function render() {
+    const disabled = locked();
+    document.querySelectorAll("[data-lock], #settings-form input, #auth-form input").forEach((el) => { el.disabled = disabled; });
+    const active = entitled();
+    const busyLabel = {
+      initializing: "Підготовка…", install: "Встановлення…", launch: "Підготовка запуску…",
+      login: "Вхід…", signup: "Реєстрація…", recover: "Надсилання листа…",
+      settings: "Збереження…", subscription: "Перевірка підписки…",
+      refresh: "Перевірка оновлень…", java: "Перевірка Java…", logout: "Вихід…"
+    }[state.busy] || "Виконуємо дію…";
+    const status = !state.bridge ? "Потрібен застосунок Lunarix" : state.running ? "Гра запущена" : state.busy ? busyLabel : "Готово до роботи";
+    text("global-status-text", status);
+    text("rail-status", state.running ? "Гра запущена" : state.installing ? "Встановлюємо клієнт" : state.bridge ? "Лаунчер готовий" : "Немає з’єднання");
+    text("footer-status", status);
+    $("rail-dot").style.background = state.bridge ? "var(--cyan)" : "var(--warning)";
+    const name = scalar(state.account?.username, "Гравець");
+    text("rail-name", state.account ? name : "Гість");
+    text("rail-avatar", state.account ? name.charAt(0).toUpperCase() : "L");
+    text("rail-account", state.account ? active ? "Доступ відкрито" : "Перевір доступ" : "Увійти");
+    text("hero-version", state.manifest?.minecraft_version ? `Minecraft ${scalar(state.manifest.minecraft_version)}` : "Lunarix Client");
+    text("client-heading", state.running ? "Гра триває" : !state.clientKnown ? "Стан клієнта невідомий" : state.client.installed ? "Клієнт встановлено" : "Почни з встановлення");
+    text("client-badge", state.clientKnown ? state.client.installed ? "Встановлено" : "Не встановлено" : "Перевір стан");
+    $("client-badge").classList.toggle("good", state.clientKnown && state.client.installed);
+    text("client-description", state.running ? "Гарної гри! Лаунчер дочекається завершення сесії." : state.client.installed ? `Встановлена версія: ${scalar(state.client.version)}. Можна починати.` : "Лаунчер завантажить необхідні файли у папку гри.");
+    // Manifest client_version is not the GitHub release tag. Never compare them.
+    const playLabel = state.running ? "Гра запущена" : state.busy === "launch" ? "Запускаємо…" : state.installing ? "Встановлення…" : !state.clientKnown ? "Перевір стан клієнта" : state.client.installed ? "Грати" : "Встановити клієнт";
+    text("play-label", playLabel);
+    $("play-button").disabled = disabled || !active || !state.clientKnown || state.dirty;
+    $("update-client").hidden = !state.clientKnown || !state.client.installed;
+    $("update-client").disabled = disabled || !active || state.dirty;
+    text("launch-hint", state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
+    text("access-title", !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
+    text("access-description", !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
+    text("access-action", state.account ? "Переглянути підписку →" : "Перейти до акаунта →");
+    $("cancel-install").hidden = !state.installing;
+    $("cancel-install").disabled = !state.installing || state.cancelRequested;
+    text("cancel-install", state.cancelRequested ? "Скасовуємо…" : "Скасувати встановлення");
+    $("signed-out").hidden = Boolean(state.account);
+    $("signed-in").hidden = !state.account;
+    text("account-badge", state.account ? "Вхід виконано" : "Без входу");
+    if (state.account) {
+      text("account-name", name);
+      text("account-avatar", name.charAt(0).toUpperCase());
+      text("account-email", scalar(state.account.email));
+      text("account-id", `ID: ${scalar(state.account.id)}`);
+    }
+    text("subscription-title", active ? "Доступ відкрито" : state.subscription ? "Підписка неактивна" : "Доступ не підтверджено");
+    text("subscription-badge", active ? "Активна" : "Немає доступу");
+    $("subscription-badge").classList.toggle("good", active);
+    text("subscription-description", active ? "Можеш встановлювати й запускати Lunarix. Доступ перевіряється перед кожною дією." : "Онови стан після оформлення або продовження підписки.");
+    const lifetime = active && String(state.subscription?.plan || "").trim().toLowerCase() === "lifetime";
+    text("subscription-plan", lifetime ? "Назавжди" : scalar(state.subscription?.plan));
+    text("subscription-days", lifetime ? "∞" : Number.isFinite(state.subscription?.days_left) ? Math.max(0, state.subscription.days_left) : "—");
+    const date = state.subscription?.expires_at ? new Date(state.subscription.expires_at) : null;
+    text("subscription-expiry", lifetime ? "Назавжди" : date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("uk-UA") : "—");
+    text("settings-state", state.dirty ? "Є незбережені зміни" : "Застосовуються після збереження");
+  }
+  async function invoke(command, args = {}) {
+    if (!state.bridge) throw new Error("bridge unavailable");
+    return window.__TAURI__.core.invoke(command, args);
+  }
+  async function operation(kind, work) {
+    if (locked()) return;
+    state.busy = kind;
+    $("notice").hidden = true;
+    render();
+    try { await work(); }
+    catch (error) {
+      notify(safeError(error));
+      if (kind === "install" || kind === "launch") text("progress-message", safeError(error));
+      log("Дію не завершено. Дивись повідомлення у лаунчері.");
+    }
+    finally {
+      state.busy = null;
+      render();
+      // Auth replaces an entire view. Do not strand keyboard focus in hidden UI.
+      if (!$("page-account").hidden) {
+        if (kind === "logout" && !state.account) authForm.elements.email.focus();
+        if ((kind === "login" || kind === "signup") && state.account) { $("account-name").tabIndex = -1; $("account-name").focus(); }
+      }
+    }
+  }
+  function fillSettings(settings) {
+    if (!settings || typeof settings !== "object") throw new Error("invalid settings");
+    state.settings = settings;
+    for (const name of ["java_path", "game_dir", "username", "jvm_args", "ram_gb", "width", "height"]) settingsForm.elements[name].value = settings[name] ?? "";
+    settingsForm.elements.fullscreen.checked = settings.fullscreen === true;
+    state.dirty = false;
+  }
+  async function syncAuthSettings() {
+    // Root changes username after auth. Apply it immediately so even a failed
+    // read cannot let a stale Player field overwrite the authenticated nickname.
+    const username = state.account?.username;
+    if (typeof username === "string" && username) {
+      if (state.settings) state.settings = { ...state.settings, username };
+      settingsForm.elements.username.value = username;
+    }
+    const settings = await invoke("get_settings");
+    if (state.dirty && state.settings) {
+      // Preserve other unsaved edits when only the account nickname changed.
+      state.settings = { ...state.settings, username: settings.username };
+      settingsForm.elements.username.value = settings.username;
+    } else fillSettings(settings);
+  }
+  async function finishAuth() {
+    // Wait for both even when one rejects; controls stay locked throughout.
+    const results = await Promise.allSettled([syncAuthSettings(), subscription()]);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+  async function readClient() {
+    state.clientKnown = false;
+    const value = await invoke("client_status");
+    if (!value || typeof value.installed !== "boolean") throw new Error("invalid client status");
+    state.client = value;
+    state.clientKnown = true;
+  }
+  async function subscription() {
+    state.subscription = null; // Fail closed, including a rejected refresh.
+    render();
+    if (state.account) state.subscription = await invoke("my_subscription");
+    render();
+  }
+  function setMode(mode) {
+    if (!["login", "signup", "recover"].includes(mode)) return;
+    state.authMode = mode;
+    const signup = mode === "signup", recover = mode === "recover";
+    $("auth-username-label").hidden = !signup;
+    authForm.elements.username.required = signup;
+    authForm.elements.username.disabled = !signup || locked();
+    $("auth-password-label").hidden = recover;
+    authForm.elements.password.required = !recover;
+    authForm.elements.password.disabled = recover || locked();
+    authForm.elements.password.value = "";
+    authForm.elements.password.autocomplete = signup ? "new-password" : "current-password";
+    $("remember-label").hidden = mode !== "login";
+    text("auth-title", { login: "З поверненням", signup: "Створи свій акаунт", recover: "Віднови доступ" }[mode]);
+    text("auth-description", { login: "Увійди, щоб продовжити гру з Lunarix.", signup: "Після реєстрації перевір свою пошту.", recover: "Надішлемо лист із подальшими інструкціями." }[mode]);
+    text("auth-submit", { login: "Увійти", signup: "Зареєструватися", recover: "Надіслати лист" }[mode]);
+    document.querySelectorAll("[data-auth-mode]").forEach((el) => {
+      el.classList.toggle("active", el.dataset.authMode === mode);
+      el.setAttribute("aria-pressed", String(el.dataset.authMode === mode));
+    });
+  }
+  function updateProgress(payload) {
+    if (!payload || typeof payload !== "object") return;
+    text("progress-message", redact(payload.message || payload.phase || "Виконуємо дію…"));
+    const percent = typeof payload.percent === "number" && Number.isFinite(payload.percent) ? Math.max(0, Math.min(100, payload.percent)) : null;
+    if (percent === null) { $("progress-bar").removeAttribute("value"); text("progress-percent", ""); }
+    else { $("progress-bar").value = percent; text("progress-percent", `${Math.round(percent)}%`); }
+    const formatBytes = (bytes) => `${(bytes / 1024 / 1024).toLocaleString("uk-UA", { maximumFractionDigits: 1 })} МБ`;
+    text("progress-detail", Number.isFinite(payload.downloaded) && Number.isFinite(payload.total) && payload.total > 0 ? `${formatBytes(Math.max(0, payload.downloaded))} / ${formatBytes(payload.total)}` : state.installing ? "Не закривай лаунчер до завершення." : "Подробиці — у журналі роботи.");
+  }
+  async function play(forceInstall = false) {
+    if (locked() || !entitled() || !state.clientKnown || state.dirty) return;
+    const install = forceInstall || !state.client.installed;
+    await operation(install ? "install" : "launch", async () => {
+      await subscription();
+      if (!entitled()) { tab("account"); throw new Error("subscription inactive"); }
+      if (install) {
+        state.installing = true;
+        state.cancelRequested = false;
+        render();
+        updateProgress({ message: "Готуємо встановлення…", percent: 0 });
+        try {
+          const result = await invoke("install_client");
+          log(`Встановлення завершено. Версія: ${scalar(result?.version)}.`);
+          notify("Клієнт встановлено. Можна починати гру.", true);
+          updateProgress({ message: "Встановлення завершено", percent: 100 });
+        } finally {
+          state.installing = false;
+          state.cancelRequested = false;
+          // Re-read even after cancellation; partial files are not a ready client.
+          try { await readClient(); } catch { state.clientKnown = false; }
+        }
+      } else {
+        state.running = true;
+        render();
+        text("progress-message", "Гру запущено. Чекаємо завершення сесії.");
+        log("Запускаємо гру.");
+        try { await invoke("launch_game"); log("Ігрову сесію завершено."); text("progress-message", "Гру закрито. До нової сесії!"); }
+        finally { state.running = false; }
+      }
+    });
+  }
+  document.querySelectorAll("[data-tab]").forEach((el) => el.addEventListener("click", () => tab(el.dataset.tab)));
+  document.querySelector(".brand").addEventListener("click", (event) => { event.preventDefault(); tab("home"); });
+  document.querySelectorAll("[data-auth-mode]").forEach((el) => el.addEventListener("click", () => { if (!locked()) setMode(el.dataset.authMode); }));
+  $("dismiss-notice").addEventListener("click", () => { $("notice").hidden = true; });
+  $("clear-log").addEventListener("click", () => { state.logs = []; text("log-output", "Журнал очищено."); text("log-count", 0); });
+  $("play-button").addEventListener("click", () => play());
+  $("update-client").addEventListener("click", () => play(true));
+  $("open-folder").addEventListener("click", () => operation("folder", () => invoke("open_game_folder")));
+  $("refresh-client").addEventListener("click", () => operation("refresh", async () => {
+    const results = await Promise.allSettled([readClient(), invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; })]);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+    text("progress-message", "Стан клієнта оновлено.");
+  }));
+  $("cancel-install").addEventListener("click", async () => {
+    if (!state.installing || state.cancelRequested) return;
+    state.cancelRequested = true;
+    render();
+    try { await invoke("cancel"); text("progress-message", "Скасовуємо встановлення…"); }
+    catch (error) { state.cancelRequested = false; notify(safeError(error)); render(); }
+  });
+  settingsForm.addEventListener("input", () => { state.dirty = true; render(); });
+  settingsForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!settingsForm.reportValidity()) return;
+    const fields = settingsForm.elements;
+    const settings = {
+      java_path: fields.java_path.value.trim(), game_dir: fields.game_dir.value.trim(),
+      username: fields.username.value.trim(), jvm_args: fields.jvm_args.value.trim(),
+      ram_gb: Number(fields.ram_gb.value), fullscreen: fields.fullscreen.checked,
+      width: Number(fields.width.value), height: Number(fields.height.value)
+    };
+    if (!settings.username || !settings.game_dir || ![settings.ram_gb, settings.width, settings.height].every(Number.isSafeInteger)) { notify("Перевір нікнейм, папку гри й числові значення."); return; }
+    operation("settings", async () => {
+      await invoke("save_settings", { settings });
+      fillSettings(settings);
+      await readClient();
+      notify("Налаштування збережено.", true);
+    });
+  });
+  $("detect-java").addEventListener("click", () => operation("java", async () => {
+    const result = await invoke("detect_java");
+    settingsForm.elements.java_path.value = typeof result === "string" ? result : "";
+    state.dirty = true;
+    text("java-result", "Java знайдено. Збережи налаштування, щоб застосувати шлях.");
+  }));
+  $("check-java").addEventListener("click", () => operation("java", async () => {
+    const result = await invoke("check_java", { javaPath: settingsForm.elements.java_path.value.trim() });
+    text("java-result", redact(result));
+  }));
+  authForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!authForm.reportValidity()) return;
+    const email = authForm.elements.email.value.trim();
+    const password = authForm.elements.password.value;
+    const username = authForm.elements.username.value.trim();
+    const remember = authForm.elements.remember.checked;
+    const mode = state.authMode;
+    operation(mode, async () => {
+      try {
+        if (mode === "login") {
+          state.account = await invoke("login", { email, password, remember });
+          await finishAuth();
+          notify("Вхід виконано.", true);
+        } else if (mode === "signup") {
+          const result = await invoke("signup", { email, password, username });
+          if (result?.account) {
+            state.account = result.account;
+            await finishAuth();
+          }
+          setMode("login");
+          notify(state.account ? "Акаунт створено. Вхід виконано." : "Перевір пошту для підтвердження реєстрації. Після цього увійди в акаунт.", true);
+        } else {
+          await invoke("recover", { email });
+          notify("Якщо ця адреса зареєстрована, на неї надійде лист із відновленням доступу.", true);
+        }
+      } finally { authForm.elements.password.value = ""; }
+    });
+  });
+  $("logout").addEventListener("click", () => operation("logout", async () => {
+    let revoked = true;
+    try { await invoke("logout"); }
+    catch { revoked = false; }
+    finally {
+      // Backend always clears its local session first, even if remote revoke fails.
+      state.account = null;
+      state.subscription = null;
+      authForm.reset();
+      setMode("login");
+    }
+    notify(revoked ? "Ти вийшов з акаунта." : "Локальний вихід виконано. Серверне завершення сесії не підтверджено через помилку з’єднання.", revoked);
+  }));
+  $("refresh-subscription").addEventListener("click", () => operation("subscription", async () => {
+    state.subscription = null;
+    render();
+    state.account = await invoke("refresh_session");
+    await finishAuth();
+    notify(entitled() ? "Підписка активна. Доступ оновлено." : "Перевірку завершено. Активну підписку не знайдено.", entitled());
+  }));
+  async function init() {
+    state.bridge = Boolean(window.__TAURI__?.core?.invoke && window.__TAURI__?.event?.listen);
+    setMode("login");
+    render();
+    if (!state.bridge) {
+      state.busy = null;
+      notify("Відкрий Lunarix як застосунок. У браузері встановлення, вхід і запуск недоступні.");
+      text("progress-message", "Очікуємо на з’єднання із застосунком.");
+      render();
+      return;
+    }
+    // Listeners are ready before commands can emit the first progress/log event.
+    const listeners = await Promise.allSettled([
+      window.__TAURI__.event.listen("launcher-progress", ({ payload }) => updateProgress(payload)),
+      window.__TAURI__.event.listen("launcher-log", ({ payload }) => { if (typeof payload === "string") log(payload); }),
+      window.__TAURI__.event.listen("game-state", ({ payload }) => {
+        if (payload && typeof payload.running === "boolean") { state.running = payload.running; render(); }
+      })
+    ]);
+    for (const result of listeners) if (result.status === "fulfilled") state.unlisten.push(result.value);
+    if (listeners.some((result) => result.status === "rejected")) {
+      state.bridge = false;
+      state.busy = null;
+      notify("Не вдалося підключити події лаунчера. Перезапусти застосунок.");
+      render();
+      return;
+    }
+    const results = await Promise.allSettled([
+      invoke("get_settings").then(fillSettings),
+      readClient(),
+      invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; }),
+      invoke("restore_session").then(async (account) => { state.account = account; await subscription(); })
+    ]);
+    // The concurrent first settings read may precede restore_session's write.
+    // Re-read only after the entire startup batch has settled.
+    try { await syncAuthSettings(); }
+    catch (reason) { results.push({ status: "rejected", reason }); }
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length) notify(safeError(failures[0].reason));
+    // A launch cannot safely proceed without loaded settings.
+    if (!state.settings) { state.clientKnown = false; notify("Не вдалося прочитати налаштування. Заповни й збережи їх або перезапусти лаунчер."); }
+    state.busy = null;
+    text("progress-message", failures.length ? "Деякі дані недоступні. Спробуй оновити стан." : "Лаунчер готовий. Обери наступну дію.");
+    log("Lunarix готовий до роботи.");
+    render();
+  }
+  window.addEventListener("beforeunload", () => { for (const unlisten of state.unlisten) unlisten(); });
+  init().catch(() => { state.busy = null; state.bridge = false; notify("Не вдалося підготувати лаунчер. Перезапусти застосунок."); render(); });
+})();
