@@ -1,0 +1,10 @@
+Lunarix Launcher 3.0.0 — Windows x64 test executable
+Source: https://github.com/SoSohik/lunarix-launcher/commit/e7aeeceb254c0aeb1e04c257fd6cea9cf7ba14c6
+Command: CARGO_BUILD_JOBS=1 cargo xwin build --release --target x86_64-pc-windows-msvc --features tauri/custom-protocol
+Size: 14,545,920 bytes
+SHA256: c1e19d58dd6ea0b7a709e4f57457fe7c167d3cbf0b51b9f23382e1df64fad3a5
+Unsigned. Requires Microsoft Edge WebView2 Runtime, Windows 10/11 x64.
+No GitHub Release. Old Python launcher/exe untouched.
+Cross-build succeeded on Debian 12. Not run on real Windows.
+No live login/subscription/production Minecraft install or gameplay test.
+Nonfatal LNK4099: optional Microsoft CRT PDB debug symbol files absent.
