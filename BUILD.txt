@@ -1,0 +1,4 @@
+Source: SoSohik/lunarix-launcher feat/launcher-rust @ 05d3a22 (PR #5)
+Command: LUNARIX_CURSEFORGE_API_KEY=<from core/curseforge.py, not printed> CARGO_BUILD_JOBS=6 cargo xwin build --release --target x86_64-pc-windows-msvc --features tauri/custom-protocol
+Toolchain: rustc 1.100.1 (20ddd0171 2026-11-25)
+Unsigned test build. Requires Microsoft Edge WebView2 Runtime.
