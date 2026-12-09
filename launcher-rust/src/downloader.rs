@@ -2605,3 +2605,133 @@ mod tests {
         assert!(target(&dir.0, "linked-file").is_err());
     }
 }
+
+/// Preserve the two explicit v2.2 standalone installers from Python. This is
+/// deliberately not `install`: it never creates a Minecraft runtime or launches.
+fn standalone_layout(laby: bool) -> (&'static str, &'static str, &'static str) {
+    if laby {
+        (
+            "labymod-neo/fabric/1.21.11/mods",
+            "Lunarix-LabyMod-1.21.11.jar",
+            "Lunarix-Client-v1.2.1.jar",
+        )
+    } else {
+        (
+            "mods",
+            "Lunarix-Client-v1.2.1.jar",
+            "Lunarix-LabyMod-1.21.11.jar",
+        )
+    }
+}
+
+pub async fn install_standalone(
+    minecraft_dir: &Path,
+    laby: bool,
+    cancel: Arc<AtomicBool>,
+    report: Arc<dyn Fn(Progress) + Send + Sync>,
+) -> Result<String> {
+    ensure!(
+        minecraft_dir.is_absolute(),
+        "Укажіть повний шлях до папки Minecraft"
+    );
+    tokio::fs::create_dir_all(minecraft_dir).await?;
+    let installer = Installer {
+        client: transport()?,
+        root: tokio::fs::canonicalize(minecraft_dir).await?,
+        cancel,
+        report,
+    };
+    let (folder, name, obsolete) = standalone_layout(laby);
+    let path = format!("{folder}/{name}");
+    let mut spec = FileSpec {
+        path: path.clone(),
+        urls: vec![format!(
+            "https://github.com/SoSohik/lunarix-client/releases/download/v2.2/{name}"
+        )],
+        size: 0,
+        sha1: None,
+        sha256: None,
+        force: true,
+    };
+    // Prefer GitHub's authoritative digest/size without changing the Python
+    // release selection. Public metadata can be unavailable under rate limits.
+    if let Ok(data) = bytes(
+        &installer.client,
+        &format!("{API}/releases/tags/v2.2"),
+        "application/json",
+        &installer.cancel,
+    )
+    .await
+    {
+        if let Ok(release) = json_bytes::<Release>(&data) {
+            if let Some(asset) = release.assets.iter().find(|asset| asset.name == name) {
+                spec.size = asset.size;
+                if let Some(digest) = &asset.digest {
+                    let hash = digest
+                        .strip_prefix("sha256:")
+                        .context("Unsupported GitHub digest")?;
+                    ensure!(
+                        hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
+                        "Invalid GitHub digest"
+                    );
+                    spec.sha256 = Some(hash.into());
+                }
+            }
+        }
+    }
+    if spec.sha256.is_none() {
+        emit(
+            &installer.report,
+            "standalone",
+            "GitHub не надав незалежний SHA-256: перевіряємо HTTPS, розмір та структуру JAR.",
+            0.0,
+            0,
+            spec.size,
+        );
+    }
+    let output = installer.ensure(&spec, "standalone", 0.0, 98.0).await?;
+    // Commit first; only then remove the other known variant in this same
+    // destination. `target` rejects symlinks and traversal at every component.
+    let old = target(&installer.root, &format!("{folder}/{obsolete}"))?;
+    if old.exists() {
+        tokio::fs::remove_file(old).await?;
+    }
+    emit(
+        &installer.report,
+        "standalone",
+        "Lunarix JAR встановлено. Гра не запускалась.",
+        100.0,
+        spec.size,
+        spec.size,
+    );
+    Ok(output.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod standalone_tests {
+    use super::*;
+    #[test]
+    fn variants_match_python_destinations_and_never_mix_filenames() {
+        assert_eq!(
+            standalone_layout(false),
+            (
+                "mods",
+                "Lunarix-Client-v1.2.1.jar",
+                "Lunarix-LabyMod-1.21.11.jar"
+            )
+        );
+        assert_eq!(
+            standalone_layout(true),
+            (
+                "labymod-neo/fabric/1.21.11/mods",
+                "Lunarix-LabyMod-1.21.11.jar",
+                "Lunarix-Client-v1.2.1.jar"
+            )
+        );
+        for variant in [false, true] {
+            let (folder, name, obsolete) = standalone_layout(variant);
+            assert!(relative(&format!("{folder}/{name}")).is_ok());
+            assert!(relative(&format!("{folder}/{obsolete}")).is_ok());
+        }
+    }
+}

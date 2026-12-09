@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod downloader;
 pub mod launcher;
+mod utilities;
 
 use auth::{AccountView, AuthManager, SignupResult};
 use serde::Serialize;
@@ -358,7 +359,12 @@ pub fn run() {
             detect_java,
             check_java,
             client_status,
-            open_game_folder
+            open_game_folder,
+            utilities::default_paths,
+            utilities::download_standalone,
+            utilities::open_content_folder,
+            utilities::pick_path,
+            utilities::changelog
         ])
         .run(tauri::generate_context!())
         .expect("Не вдалося запустити Lunarix Launcher");

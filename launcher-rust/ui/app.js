@@ -1,6 +1,8 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  const extensions = window.LunarixExtensions || [];
+  const tabLabels = { home: "Головна", settings: "Налаштування", account: "Акаунт" };
   const settingsForm = $("settings-form");
   const authForm = $("auth-form");
   const state = {
@@ -54,7 +56,7 @@
     if (atBottom) output.scrollTop = output.scrollHeight;
   }
   function tab(name) {
-    if (!["home", "settings", "account"].includes(name)) return;
+    if (!document.getElementById(`page-${name}`)) return;
     for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== `page-${name}`;
     for (const button of document.querySelectorAll("nav [data-tab]")) {
       const selected = button.dataset.tab === name;
@@ -62,7 +64,11 @@
       if (selected) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
-    text("breadcrumb", { home: "Головна", settings: "Налаштування", account: "Акаунт" }[name]);
+    text("breadcrumb", tabLabels[name] || name);
+    state.tab = name;
+    for (const extension of extensions) {
+      Promise.resolve(extension.enter?.(name)).catch(() => notify("Не вдалося завантажити вкладку. Спробуй оновити її."));
+    }
   }
   function render() {
     const disabled = locked();
@@ -120,6 +126,7 @@
     const date = state.subscription?.expires_at ? new Date(state.subscription.expires_at) : null;
     text("subscription-expiry", lifetime ? "Назавжди" : date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("uk-UA") : "—");
     text("settings-state", state.dirty ? "Є незбережені зміни" : "Застосовуються після збереження");
+    for (const extension of extensions) extension.render?.();
   }
   async function invoke(command, args = {}) {
     if (!state.bridge) throw new Error("bridge unavailable");
@@ -152,6 +159,7 @@
     for (const name of ["java_path", "game_dir", "username", "jvm_args", "ram_gb", "width", "height"]) settingsForm.elements[name].value = settings[name] ?? "";
     settingsForm.elements.fullscreen.checked = settings.fullscreen === true;
     state.dirty = false;
+    for (const extension of extensions) extension.settingsLoaded?.(settings);
   }
   async function syncAuthSettings() {
     // Root changes username after auth. Apply it immediately so even a failed
@@ -249,6 +257,42 @@
       }
     });
   }
+  // Extensions mount once; navigation stays available even while commands wait.
+  for (const extension of extensions) {
+    extension.mount?.({ invoke, operation, notify, state, tab,
+      refreshSettings: async () => { fillSettings(await invoke("get_settings")); render(); } });
+    for (const item of extension.tabs || []) tabLabels[item.id] = item.label;
+  }
+  const order = ["home", "profile", "alts", "chat", "configs", "localcfg", "resourcepacks", "friends", "mods", "download", "changelog", "settings", "account"];
+  const nav = document.querySelector("nav");
+  const icons = {
+    profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 8 0 0 1 16 0v2",
+    alts: "M3 6h18M3 12h18M3 18h18M7 3v18",
+    chat: "M3 4h18v13H9l-6 4V4Z",
+    configs: "M7 17H6a4 4 0 0 1-1-8 7 7 0 0 1 13-2 5 5 0 0 1 0 10h-1M12 12v9m-3-3 3 3 3-3",
+    localcfg: "M5 3h10l4 4v14H5V3Zm9 0v5h5M8 12h8m-8 4h8",
+    resourcepacks: "m12 3 9 5-9 5-9-5 9-5ZM3 8v9l9 5 9-5V8M12 13v9",
+    friends: "M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM1 21v-2a7 7 0 0 1 14 0v2m1-16a4 4 0 0 1 0 8m2 2a6 6 0 0 1 5 6",
+    mods: "M9 3h6v5h6v6h-6v7H9v-7H3V8h6V3Z",
+    download: "M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4",
+    changelog: "M4 5h16M4 12h16M4 19h16"
+  };
+  for (const id of order) {
+    let button = nav.querySelector(`[data-tab="${id}"]`);
+    if (!button && tabLabels[id]) {
+      button = document.createElement("button");
+      button.className = "nav-item";
+      button.dataset.tab = id;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", icons[id] || icons.localcfg);
+      svg.append(path);
+      button.append(svg, document.createTextNode(tabLabels[id]));
+    }
+    if (button) nav.append(button);
+  }
   document.querySelectorAll("[data-tab]").forEach((el) => el.addEventListener("click", () => tab(el.dataset.tab)));
   document.querySelector(".brand").addEventListener("click", (event) => { event.preventDefault(); tab("home"); });
   document.querySelectorAll("[data-auth-mode]").forEach((el) => el.addEventListener("click", () => { if (!locked()) setMode(el.dataset.authMode); }));
@@ -275,12 +319,14 @@
     event.preventDefault();
     if (!settingsForm.reportValidity()) return;
     const fields = settingsForm.elements;
-    const settings = {
+    let settings = {
+      ...state.settings,
       java_path: fields.java_path.value.trim(), game_dir: fields.game_dir.value.trim(),
       username: fields.username.value.trim(), jvm_args: fields.jvm_args.value.trim(),
       ram_gb: Number(fields.ram_gb.value), fullscreen: fields.fullscreen.checked,
       width: Number(fields.width.value), height: Number(fields.height.value)
     };
+    for (const extension of extensions) settings = extension.beforeSaveSettings?.(settings) || settings;
     if (!settings.username || !settings.game_dir || ![settings.ram_gb, settings.width, settings.height].every(Number.isSafeInteger)) { notify("Перевір нікнейм, папку гри й числові значення."); return; }
     operation("settings", async () => {
       await invoke("save_settings", { settings });
@@ -361,7 +407,10 @@
     }
     // Listeners are ready before commands can emit the first progress/log event.
     const listeners = await Promise.allSettled([
-      window.__TAURI__.event.listen("launcher-progress", ({ payload }) => updateProgress(payload)),
+      window.__TAURI__.event.listen("launcher-progress", ({ payload }) => {
+        updateProgress(payload);
+        for (const extension of extensions) extension.progress?.(payload);
+      }),
       window.__TAURI__.event.listen("launcher-log", ({ payload }) => { if (typeof payload === "string") log(payload); }),
       window.__TAURI__.event.listen("game-state", ({ payload }) => {
         if (payload && typeof payload.running === "boolean") { state.running = payload.running; render(); }
