@@ -24,7 +24,11 @@ use std::{
 use tokio::io::AsyncWriteExt;
 
 pub const GAME_VERSION: &str = "1.21.11";
-const USER_AGENT: &str = "LunarixLauncher/3.0 (contact@lunarix.client)";
+const USER_AGENT: &str = concat!(
+    "LunarixLauncher/",
+    env!("CARGO_PKG_VERSION"),
+    " (contact@lunarix.client)"
+);
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_IMAGE: usize = 1024 * 1024;
 const PAGE: u32 = 6;

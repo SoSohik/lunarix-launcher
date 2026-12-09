@@ -6,14 +6,14 @@
   const ui = window.LunarixUI;
   let api;
   const refs = {};
-  // Python i18n keys that exist in the v3 UI: tab names and main labels.
+  // Python i18n keys that exist in the 2.3 UI: tab names and main labels.
   const LOCALES = {
     uk: { tab_home: "Головна", tab_profile: "Профіль", tab_alts: "Альт менеджер", tab_chat: "Глобальний чат", tab_configs: "Хмарні конфіги",
       tab_localcfg: "Локальні конфіги", tab_resourcepacks: "Ресурспаки", tab_friends: "Друзі", tab_mods: "Моди", tab_download: "Завантаження",
       tab_changelog: "Історія оновлень", tab_logs: "Консоль", tab_settings: "Налаштування", tab_account: "Акаунт",
       settings_lang: "Мова інтерфейсу (Language)", settings_game: "Гра та файли", settings_java: "Java та продуктивність", settings_display: "Вікно гри",
       settings_launcher: "Лаунчер", settings_save: "Зберегти налаштування", settings_clear_data: "Очистити всі дані та кеш",
-      settings_clear_data_desc: "Очищає збережені налаштування v3, кеш картинок, альти, профіль і сесію, після чого перезапускає лаунчер. Файли Python-лаунчера не змінюються.",
+      settings_clear_data_desc: "Очищає збережені налаштування лаунчера 2.3, кеш картинок, альти, профіль і сесію, після чого перезапускає лаунчер. Файли Python-лаунчера не змінюються.",
       settings_clear_confirm: "Ви впевнені, що хочете очистити всі дані та кеш лаунчера? Налаштування, кеш зображень та збережена сесія будуть видалені, після чого лаунчер перезапуститься.",
       animated: "Живий анімований фон", btn_copy_logs: "Копіювати", btn_copied: "✓ Скопійовано!", btn_clear_logs: "Очистити", nav_caption: "Твій простір для гри" },
     en: { tab_home: "Home", tab_profile: "Profile", tab_alts: "Alt Manager", tab_chat: "Global Chat", tab_configs: "Cloud Configs",
@@ -21,7 +21,7 @@
       tab_changelog: "Changelog", tab_logs: "Console", tab_settings: "Settings", tab_account: "Account",
       settings_lang: "Interface language", settings_game: "Game and files", settings_java: "Java and performance", settings_display: "Game window",
       settings_launcher: "Launcher", settings_save: "Save settings", settings_clear_data: "Clear all data and cache",
-      settings_clear_data_desc: "Clears saved v3 settings, image cache, alts, profile and session, then restarts the launcher. Python launcher files are not touched.",
+      settings_clear_data_desc: "Clears saved launcher 2.3 settings, image cache, alts, profile and session, then restarts the launcher. Python launcher files are not touched.",
       settings_clear_confirm: "Are you sure you want to clear all launcher data and cache? Settings, image cache and the saved session will be removed and the launcher will restart.",
       animated: "Live animated background", btn_copy_logs: "Copy", btn_copied: "✓ Copied!", btn_clear_logs: "Clear", nav_caption: "Your space to play" },
     ru: { tab_home: "Главная", tab_profile: "Профиль", tab_alts: "Альт менеджер", tab_chat: "Глобальный чат", tab_configs: "Облачные конфиги",
@@ -29,7 +29,7 @@
       tab_changelog: "Обновления", tab_logs: "Консоль", tab_settings: "Настройки", tab_account: "Аккаунт",
       settings_lang: "Язык интерфейса (Language)", settings_game: "Игра и файлы", settings_java: "Java и производительность", settings_display: "Окно игры",
       settings_launcher: "Лаунчер", settings_save: "Сохранить настройки", settings_clear_data: "Очистить все данные и кэш",
-      settings_clear_data_desc: "Очищает сохранённые настройки v3, кэш картинок, альты, профиль и сессию, после чего перезапускает лаунчер. Файлы Python-лаунчера не меняются.",
+      settings_clear_data_desc: "Очищает сохранённые настройки лаунчера 2.3, кэш картинок, альты, профиль и сессию, после чего перезапускает лаунчер. Файлы Python-лаунчера не меняются.",
       settings_clear_confirm: "Вы уверены, что хотите очистить все данные и кэш лаунчера? Настройки, кэш изображений и сохранённая сессия будут удалены, после чего лаунчер перезапустится.",
       animated: "Живой анимированный фон", btn_copy_logs: "Копировать", btn_copied: "✓ Скопировано!", btn_clear_logs: "Очистить", nav_caption: "Твоё пространство для игры" }
   };

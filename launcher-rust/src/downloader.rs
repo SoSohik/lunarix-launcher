@@ -2962,25 +2962,34 @@ mod update_tests {
 
     #[test]
     fn versions_compare_numerically() {
-        assert!(is_newer_version("v3.0.1", "3.0.0"));
-        assert!(is_newer_version("3.10", "3.9.9"));
-        assert!(!is_newer_version("v2.2.1", "3.0.0"));
-        assert!(!is_newer_version("garbage", "3.0.0"));
+        assert!(is_newer_version("v2.3.1", "2.3.0"));
+        assert!(is_newer_version("2.10", "2.9.9"));
+        assert!(
+            is_newer_version("2.3.0", "2.2.1"),
+            "Python 2.2.1 must see 2.3.0 as newer"
+        );
+        assert!(!is_newer_version("v2.3.0", "2.3.0"));
+        assert!(!is_newer_version("v2.2.1", "2.3.0"));
+        assert!(!is_newer_version("garbage", "2.3.0"));
     }
 
     #[test]
-    fn python_launcher_releases_never_downgrade_v3() {
-        let old = release("v2.2.1", vec![asset("Lunarix Launcher.exe", 10, None)]);
-        assert!(launcher_from(None, Some(&old), "3.0.0").is_none());
+    fn released_versions_never_downgrade_the_rust_launcher() {
+        let current = env!("CARGO_PKG_VERSION");
+        assert_eq!(current, "2.3.0");
+        let old = release("v2.2.1", vec![asset("Lunarix.Launcher.exe", 10, None)]);
+        assert!(launcher_from(None, Some(&old), current).is_none());
+        let same = release("v2.3.0", vec![asset("Lunarix.Launcher.exe", 10, None)]);
+        assert!(launcher_from(None, Some(&same), current).is_none());
         let new = release(
-            "v3.1.0",
+            "v2.4.0",
             vec![asset(
-                "Lunarix Launcher.exe",
+                "Lunarix.Launcher.exe",
                 10,
                 Some(format!("sha256:{}", "a".repeat(64))),
             )],
         );
-        let info = launcher_from(None, Some(&new), "3.0.0").unwrap();
+        let info = launcher_from(None, Some(&new), current).unwrap();
         assert_eq!(info.sha256.unwrap().len(), 64);
     }
 

@@ -407,7 +407,7 @@ impl Social {
             client: Client::builder()
                 .timeout(Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent("LunarixLauncher/3.0.0")
+                .user_agent(concat!("LunarixLauncher/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .ok(),
             base: SUPABASE_URL.trim_end_matches('/').into(),

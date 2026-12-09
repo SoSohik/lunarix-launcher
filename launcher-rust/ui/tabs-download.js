@@ -24,7 +24,7 @@
       history.id = "page-changelog";
       history.className = "page";
       history.hidden = true;
-      history.innerHTML = `<div class="page-heading"><div><p class="eyebrow">Lunarix Launcher 3.0</p><h1>Історія оновлень</h1></div></div><p class="muted history-context">Архів із Python-лаунчера. Старі записи описують можливості відповідної версії, а не чинні правила акаунта.</p><div id="changelog-list"></div>`;
+      history.innerHTML = `<div class="page-heading"><div><p class="eyebrow">Lunarix Launcher 2.3</p><h1>Історія оновлень</h1></div></div><p class="muted history-context">Архів із Python-лаунчера. Старі записи описують можливості відповідної версії, а не чинні правила акаунта.</p><div id="changelog-list"></div>`;
       document.querySelector(".workspace").append(history);
       $("download-account").addEventListener("click", () => api.tab("account"));
       $("standalone-browse").addEventListener("click", () => api.operation("folder", async () => {

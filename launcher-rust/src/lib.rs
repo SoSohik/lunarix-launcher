@@ -340,14 +340,44 @@ async fn open_game_folder(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Python `cleanup_launcher_update_leftovers`: after a self-update (from the
+/// Python 2.2.x updater or from 2.3) remove `*.exe.old` / `*.exe.new` beside
+/// the running exe. The previous process may still be exiting, so retry.
+fn cleanup_update_leftovers() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent().map(std::path::Path::to_path_buf) else {
+        return;
+    };
+    let mut targets = vec![exe.with_extension("exe.old"), exe.with_extension("exe.new")];
+    for name in [
+        "Lunarix Launcher.exe.old",
+        "Lunarix Launcher.exe.new",
+        "_lunarix_updater.bat",
+    ] {
+        targets.push(dir.join(name));
+    }
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            targets.retain(|path| path.exists() && std::fs::remove_file(path).is_err());
+            if targets.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            cleanup_update_leftovers();
             let data_dir = config::data_dir()?;
             let settings = config::load(&data_dir)?;
             app.manage(AppState {
                 client: reqwest::Client::builder()
-                    .user_agent("LunarixLauncher/3.0.0")
+                    .user_agent(concat!("LunarixLauncher/", env!("CARGO_PKG_VERSION")))
                     .connect_timeout(std::time::Duration::from_secs(20))
                     .timeout(std::time::Duration::from_secs(300))
                     .build()?,
