@@ -107,6 +107,76 @@ async fn signup(
 }
 
 #[tauri::command]
+async fn verify_signup(
+    state: State<'_, AppState>,
+    email: String,
+    code: String,
+    remember: bool,
+) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    let account = state
+        .auth
+        .verify_signup(email, code, remember)
+        .await
+        .map_err(error)?;
+    state.set_username(&account.username);
+    Ok(account)
+}
+
+#[tauri::command]
+async fn resend_signup(state: State<'_, AppState>, email: String) -> Result<(), String> {
+    state.auth.resend_signup(email).await.map_err(error)
+}
+
+#[tauri::command]
+async fn verify_totp(state: State<'_, AppState>, code: String) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    state.auth.verify_totp(code).await.map_err(error)
+}
+
+#[tauri::command]
+async fn enroll_totp(state: State<'_, AppState>) -> Result<auth::TotpEnrollment, String> {
+    state.auth.enroll_totp().await.map_err(error)
+}
+
+#[tauri::command]
+async fn confirm_totp(
+    state: State<'_, AppState>,
+    factor_id: String,
+    code: String,
+) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    state.auth.confirm_totp(factor_id, code).await.map_err(error)
+}
+
+#[tauri::command]
+async fn disable_totp(state: State<'_, AppState>) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    state.auth.disable_totp().await.map_err(error)
+}
+
+#[tauri::command]
+async fn send_email_code(state: State<'_, AppState>) -> Result<(), String> {
+    state.auth.send_email_code().await.map_err(error)
+}
+
+#[tauri::command]
+async fn verify_email_code(
+    state: State<'_, AppState>,
+    code: String,
+    enable: bool,
+) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    state.auth.verify_email_code(code, enable).await.map_err(error)
+}
+
+#[tauri::command]
+async fn disable_email_code(state: State<'_, AppState>) -> Result<AccountView, String> {
+    let _op = state.begin(3)?;
+    state.auth.disable_email_code().await.map_err(error)
+}
+
+#[tauri::command]
 async fn recover(state: State<'_, AppState>, email: String) -> Result<(), String> {
     let _op = state.begin(3)?;
     state.auth.recover(email).await.map_err(error)
@@ -385,6 +455,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             login,
             signup,
+            verify_signup,
+            resend_signup,
+            verify_totp,
+            enroll_totp,
+            confirm_totp,
+            disable_totp,
+            send_email_code,
+            verify_email_code,
+            disable_email_code,
             recover,
             restore_session,
             refresh_session,

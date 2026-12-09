@@ -41,6 +41,38 @@ pub struct AccountView {
     /// Active ban from `public.my_active_ban()`; display + play gate.
     #[serde(default)]
     pub ban: Option<BanInfo>,
+    /// `my_2fa_state()` (design/auth-flow.md §3). `satisfied=false` blocks play.
+    #[serde(default)]
+    pub second_factor: SecondFactor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SecondFactor {
+    pub totp: bool,
+    pub email: bool,
+    pub satisfied: bool,
+}
+
+impl Default for SecondFactor {
+    fn default() -> Self {
+        Self {
+            totp: false,
+            email: false,
+            satisfied: true,
+        }
+    }
+}
+
+pub const SECOND_FACTOR_MESSAGE: &str = "Підтвердь вхід кодом двофакторного захисту.";
+pub const EMAIL_NOT_CONFIRMED: &str =
+    "Пошту не підтверджено. Введи 6-значний код із листа (можна надіслати ще раз).";
+
+/// TOTP enrollment data shown in settings (QR as an SVG data URI + secret).
+#[derive(Clone, Debug, Serialize)]
+pub struct TotpEnrollment {
+    pub factor_id: String,
+    pub qr_code: String,
+    pub secret: String,
 }
 
 /// Shared ban contract (lunarix-admin): `banned_until = NULL` means forever.
@@ -61,10 +93,7 @@ pub fn parse_ban(data: &Value, now: DateTime<Utc>) -> Option<BanInfo> {
         Value::Object(_) => data,
         _ => return None,
     };
-    if row.get("user_id").is_none()
-        && row.get("reason").is_none()
-        && row.get("banned_until").is_none()
-    {
+    if row.get("user_id").is_none() && row.get("reason").is_none() && row.get("banned_until").is_none() {
         return None;
     }
     let until = match row.get("banned_until") {
@@ -113,6 +142,51 @@ struct User {
     email: String,
     #[serde(default)]
     user_metadata: Value,
+    #[serde(default)]
+    factors: Vec<Value>,
+}
+
+impl User {
+    fn verified_totp(&self) -> Option<String> {
+        self.factors.iter().find_map(|f| {
+            (f.get("factor_type").and_then(Value::as_str) == Some("totp")
+                && f.get("status").and_then(Value::as_str) == Some("verified"))
+            .then(|| f.get("id").and_then(Value::as_str).map(str::to_owned))
+            .flatten()
+        })
+    }
+}
+
+/// `aal` claim of a Supabase access token (UI gating only; the server checks).
+fn token_aal(token: &str) -> Option<String> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()?
+        .get("aal")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Safe id for a URL path segment (factor ids are UUIDs).
+fn path_id(id: &str) -> Result<&str> {
+    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Ok(id)
+    } else {
+        Err(anyhow!(RETRY_MESSAGE))
+    }
+}
+
+fn validate_code(code: &str) -> Result<String> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(code)
+    } else {
+        Err(anyhow!("Введи 6-значний код."))
+    }
 }
 
 #[derive(Deserialize)]
@@ -142,6 +216,7 @@ struct State {
     remember: bool,
     subscription: Option<Value>,
     ban: Option<BanInfo>,
+    second_factor: SecondFactor,
 }
 
 impl State {
@@ -163,6 +238,7 @@ impl State {
             id: user.id.clone(),
             subscription: self.subscription.clone(),
             ban: self.ban.clone(),
+            second_factor: self.second_factor.clone(),
         })
     }
 }
@@ -189,12 +265,19 @@ pub struct AuthManager {
 struct RequestError {
     status: Option<StatusCode>,
     duplicate: bool,
+    code: String,
 }
 
 impl RequestError {
     fn message(&self, signup: bool) -> &'static str {
         if signup && self.duplicate {
             DUPLICATE_MESSAGE
+        } else if self.code == "email_not_confirmed" {
+            EMAIL_NOT_CONFIRMED
+        } else if matches!(self.code.as_str(), "otp_expired" | "invalid_otp") {
+            "Код неправильний або застарів. Надішли новий."
+        } else if self.code == "mfa_verification_failed" {
+            "Код неправильний. Спробуй ще раз."
         } else {
             match self.status.map(|s| s.as_u16()) {
                 Some(400 | 401 | 403 | 422) => CREDENTIALS_MESSAGE,
@@ -255,6 +338,7 @@ impl AuthManager {
         // Signing in does not require buying a subscription or an available DB.
         self.check_locked(&mut state, false).await.ok();
         self.ban_locked(&mut state).await;
+        self.second_factor_locked(&mut state).await;
         // A rotated token could not be saved during the RPC retry.
         self.persist(&mut state)?;
         state.view()
@@ -326,7 +410,7 @@ impl AuthManager {
         Ok(SignupResult {
             account: None,
             confirmation_required: true,
-            message: "Перевірте пошту: підтвердьте email, потім увійдіть.".into(),
+            message: "Ми надіслали 6-значний код на пошту. Введи його, щоб підтвердити акаунт.".into(),
         })
     }
 
@@ -380,6 +464,7 @@ impl AuthManager {
         self.persist(&mut state)?;
         self.check_locked(&mut state, true).await.ok();
         self.ban_locked(&mut state).await;
+        self.second_factor_locked(&mut state).await;
         self.persist(&mut state)?;
         state.view().map(Some)
     }
@@ -390,6 +475,7 @@ impl AuthManager {
         self.rotate_locked(&mut state).await?;
         self.check_locked(&mut state, true).await.ok();
         self.ban_locked(&mut state).await;
+        self.second_factor_locked(&mut state).await;
         self.persist(&mut state)?;
         state.view()
     }
@@ -408,6 +494,10 @@ impl AuthManager {
         self.ban_locked(&mut state).await;
         if state.ban.is_some() {
             return Err(anyhow!(BAN_MESSAGE));
+        }
+        self.second_factor_locked(&mut state).await;
+        if !state.second_factor.satisfied {
+            return Err(anyhow!(SECOND_FACTOR_MESSAGE));
         }
         if !subscription_active(&data) {
             return Err(anyhow!("Потрібна активна підписка."));
@@ -439,6 +529,7 @@ impl AuthManager {
         let session = state.session.take();
         state.subscription = None;
         state.ban = None;
+        state.second_factor = SecondFactor::default();
         state.remember = false;
         let local_result = clear_cache(&self.session_path);
         let revoke_result = if let Some(session) = session {
@@ -456,6 +547,249 @@ impl AuthManager {
         };
         local_result?;
         revoke_result
+    }
+
+    /// `my_2fa_state()`; before that RPC is live, derive the TOTP part from
+    /// the session (verified factor ⇒ needs `aal2`). Email 2FA needs the RPC.
+    async fn second_factor_locked(&self, state: &mut State) {
+        let Some(session) = state.session.as_ref() else {
+            state.second_factor = SecondFactor::default();
+            return;
+        };
+        let token = session.access_token.clone();
+        let totp = session.user.verified_totp().is_some();
+        let aal2 = token_aal(&token).as_deref() == Some("aal2");
+        let local = SecondFactor {
+            totp,
+            email: false,
+            satisfied: !totp || aal2,
+        };
+        if !self.ban_check {
+            state.second_factor = local;
+            return;
+        }
+        state.second_factor = match self
+            .request("/rest/v1/rpc/my_2fa_state", &json!({}), Some(&token), None)
+            .await
+        {
+            Ok(data) if data.get("satisfied").and_then(Value::as_bool).is_some() => SecondFactor {
+                totp: data.get("totp").and_then(Value::as_bool).unwrap_or(totp),
+                email: data.get("email").and_then(Value::as_bool).unwrap_or(false),
+                satisfied: data.get("satisfied").and_then(Value::as_bool).unwrap_or(false),
+            },
+            _ => local,
+        };
+    }
+
+    fn token(state: &State) -> Result<String> {
+        Ok(state
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow!(CREDENTIALS_MESSAGE))?
+            .access_token
+            .clone())
+    }
+
+    /// Replace the session after verify/MFA (keeps `remember`), then refresh
+    /// subscription, ban and 2FA state.
+    async fn adopt_session(&self, state: &mut State, data: Value) -> Result<AccountView> {
+        let session = Session::parse(data)?;
+        state.session = Some(session);
+        state.subscription = None;
+        self.persist(state)?;
+        self.check_locked(state, true).await.ok();
+        self.ban_locked(state).await;
+        self.second_factor_locked(state).await;
+        self.persist(state)?;
+        state.view()
+    }
+
+    /// §1: confirm signup with the 6-digit email code (retry `signup` type).
+    pub async fn verify_signup(&self, email: String, code: String, remember: bool) -> Result<AccountView> {
+        validate_email(&email)?;
+        let code = validate_code(&code)?;
+        let mut state = self.state.lock().await;
+        let mut result = self
+            .request(
+                "/auth/v1/verify",
+                &json!({"type": "email", "email": email.trim(), "token": code}),
+                None,
+                None,
+            )
+            .await;
+        if matches!(&result, Err(e) if e.status.is_some_and(|s| s.is_client_error())) {
+            result = self
+                .request(
+                    "/auth/v1/verify",
+                    &json!({"type": "signup", "email": email.trim(), "token": code}),
+                    None,
+                    None,
+                )
+                .await;
+        }
+        let data = result.map_err(|e| anyhow!(e.message(false)))?;
+        clear_cache(&self.session_path)?;
+        state.remember = remember;
+        self.adopt_session(&mut state, data).await
+    }
+
+    /// Resend the signup code (UI enforces the 60 s cooldown).
+    pub async fn resend_signup(&self, email: String) -> Result<()> {
+        validate_email(&email)?;
+        self.request(
+            "/auth/v1/resend",
+            &json!({"type": "signup", "email": email.trim()}),
+            None,
+            None,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| anyhow!(e.message(false)))
+    }
+
+    /// §3a: login step with the authenticator app → aal2 session.
+    pub async fn verify_totp(&self, code: String) -> Result<AccountView> {
+        let code = validate_code(&code)?;
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let factor = state
+            .session
+            .as_ref()
+            .and_then(|s| s.user.verified_totp())
+            .ok_or_else(|| anyhow!("Застосунок-автентифікатор не підключено."))?;
+        let factor = path_id(&factor)?.to_owned();
+        let data = self.totp_challenge_verify(&token, &factor, &code).await?;
+        self.adopt_session(&mut state, data).await
+    }
+
+    async fn totp_challenge_verify(&self, token: &str, factor: &str, code: &str) -> Result<Value> {
+        let challenge = self
+            .request(&format!("/auth/v1/factors/{factor}/challenge"), &json!({}), Some(token), None)
+            .await
+            .map_err(|e| anyhow!(e.message(false)))?;
+        let challenge_id = challenge
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!(RETRY_MESSAGE))?;
+        self.request(
+            &format!("/auth/v1/factors/{factor}/verify"),
+            &json!({"challenge_id": challenge_id, "code": code}),
+            Some(token),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow!(e.message(false)))
+    }
+
+    /// Settings: start TOTP enrollment (QR + secret).
+    pub async fn enroll_totp(&self) -> Result<TotpEnrollment> {
+        let state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let data = self
+            .request(
+                "/auth/v1/factors",
+                &json!({"factor_type": "totp", "friendly_name": format!("Lunarix {}", uuid::Uuid::new_v4().simple().to_string().get(..6).unwrap_or(""))}),
+                Some(&token),
+                None,
+            )
+            .await
+            .map_err(|e| anyhow!(e.message(false)))?;
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or("").to_owned();
+        let enrollment = TotpEnrollment {
+            factor_id: text(data.get("id")),
+            qr_code: text(data.pointer("/totp/qr_code")),
+            secret: text(data.pointer("/totp/secret")),
+        };
+        if enrollment.factor_id.is_empty() || !enrollment.qr_code.starts_with("data:image/svg+xml") {
+            return Err(anyhow!(RETRY_MESSAGE));
+        }
+        Ok(enrollment)
+    }
+
+    /// Settings: confirm the new authenticator with its first code (→ aal2).
+    pub async fn confirm_totp(&self, factor_id: String, code: String) -> Result<AccountView> {
+        let code = validate_code(&code)?;
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let factor = path_id(&factor_id)?.to_owned();
+        let data = self.totp_challenge_verify(&token, &factor, &code).await?;
+        self.adopt_session(&mut state, data).await
+    }
+
+    /// Settings: remove the authenticator (server requires an aal2 session).
+    pub async fn disable_totp(&self) -> Result<AccountView> {
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let factor = state
+            .session
+            .as_ref()
+            .and_then(|s| s.user.verified_totp())
+            .ok_or_else(|| anyhow!("Застосунок-автентифікатор не підключено."))?;
+        let factor = path_id(&factor)?.to_owned();
+        self.request_with(reqwest::Method::DELETE, &format!("/auth/v1/factors/{factor}"), &json!({}), Some(&token), None)
+            .await
+            .map_err(|e| anyhow!(e.message(false)))?;
+        self.rotate_locked(&mut state).await?;
+        self.second_factor_locked(&mut state).await;
+        self.persist(&mut state)?;
+        state.view()
+    }
+
+    /// §3b: send the email login code (Edge Function `email-2fa`).
+    pub async fn send_email_code(&self) -> Result<()> {
+        let state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let data = self
+            .request("/functions/v1/email-2fa", &json!({}), Some(&token), None)
+            .await
+            .map_err(|e| match e.code.as_str() {
+                "rate_limited" => anyhow!("Код уже надіслано. Зачекай хвилину й спробуй ще раз."),
+                "not_configured" => anyhow!("Код на пошту поки недоступний. Спробуй пізніше."),
+                _ => anyhow!(e.message(false)),
+            })?;
+        match data.get("error").and_then(Value::as_str) {
+            None => Ok(()),
+            Some("rate_limited") => Err(anyhow!("Код уже надіслано. Зачекай хвилину й спробуй ще раз.")),
+            Some(_) => Err(anyhow!("Код на пошту поки недоступний. Спробуй пізніше.")),
+        }
+    }
+
+    /// §3b: verify the email code for this session (`enable` from settings).
+    pub async fn verify_email_code(&self, code: String, enable: bool) -> Result<AccountView> {
+        let code = validate_code(&code)?;
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        let data = self
+            .request(
+                "/rest/v1/rpc/verify_email_2fa",
+                &json!({"p_code": code, "p_enable": enable}),
+                Some(&token),
+                None,
+            )
+            .await
+            .map_err(|e| anyhow!(e.message(false)))?;
+        if let Some(error) = data.get("error").and_then(Value::as_str) {
+            return Err(anyhow!(match error {
+                "invalid_code" => "Код неправильний. Спробуй ще раз.",
+                "expired" | "no_code" => "Код застарів. Надішли новий.",
+                "too_many_attempts" => "Забагато спроб. Надішли новий код.",
+                "totp_enabled" => "Спочатку вимкни застосунок-автентифікатор.",
+                _ => RETRY_MESSAGE,
+            }));
+        }
+        self.second_factor_locked(&mut state).await;
+        state.view()
+    }
+
+    /// Settings: turn the email code off (server requires `satisfied`).
+    pub async fn disable_email_code(&self) -> Result<AccountView> {
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state)?;
+        self.request("/rest/v1/rpc/set_email_2fa", &json!({"p_enabled": false}), Some(&token), None)
+            .await
+            .map_err(|e| anyhow!(e.message(false)))?;
+        self.second_factor_locked(&mut state).await;
+        state.view()
     }
 
     /// Fail open while the RPC is not live (404/missing function) or on a
@@ -558,13 +892,26 @@ impl AuthManager {
         access_token: Option<&str>,
         redirect_to: Option<&str>,
     ) -> std::result::Result<Value, RequestError> {
+        self.request_with(reqwest::Method::POST, path, payload, access_token, redirect_to)
+            .await
+    }
+
+    async fn request_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: &Value,
+        access_token: Option<&str>,
+        redirect_to: Option<&str>,
+    ) -> std::result::Result<Value, RequestError> {
         let transport_error = || RequestError {
             status: None,
             duplicate: false,
+            code: String::new(),
         };
         let client = self.client.as_ref().ok_or_else(transport_error)?;
         let mut request = client
-            .post(format!("{}{}", self.base_url, path))
+            .request(method, format!("{}{}", self.base_url, path))
             .header("apikey", &self.anon_key)
             .bearer_auth(access_token.unwrap_or(&self.anon_key))
             .json(payload);
@@ -581,9 +928,20 @@ impl AuthManager {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
         if !status.is_success() {
+            let code = body
+                .get("error_code")
+                .or_else(|| body.get("code"))
+                .or_else(|| body.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take(64)
+                .collect();
             return Err(RequestError {
                 status: Some(status),
                 duplicate: duplicate_error(&body),
+                code,
             });
         }
         Ok(body)
@@ -908,27 +1266,73 @@ mod tests {
     }
 
     #[test]
+    fn codes_and_token_aal_are_parsed_strictly() {
+        assert_eq!(validate_code(" 123 456 ").unwrap(), "123456");
+        for bad in ["12345", "1234567", "12a456", ""] {
+            assert!(validate_code(bad).is_err());
+        }
+        use base64::Engine;
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"aal":"aal2"}"#);
+        assert_eq!(token_aal(&format!("h.{payload}.s")).as_deref(), Some("aal2"));
+        assert!(token_aal("garbage").is_none());
+        assert!(path_id("../x").is_err());
+        assert!(path_id("2b5d0c1e-aaaa-4bbb-8ccc-1234567890ab").is_ok());
+    }
+
+    #[tokio::test]
+    async fn signup_code_verifies_then_totp_login_reaches_aal2() {
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("lunarix-mfa-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let aal = |level: &str| {
+            format!(
+                "h.{}.s",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"aal":"{level}"}}"#))
+            )
+        };
+        let with_factor = |access: &str| {
+            let mut value = session(access, "r");
+            value["user"]["factors"] = json!([{"id":"f-1","factor_type":"totp","status":"verified"}]);
+            value
+        };
+        let server = MockServer::start(vec![
+            Reply::error("/auth/v1/verify", 403, json!({"error_code":"otp_expired"})),
+            Reply::ok("/auth/v1/verify", with_factor(&aal("aal1"))),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+            Reply::ok("/auth/v1/factors/f-1/challenge", json!({"id":"c-1"})),
+            Reply::ok("/auth/v1/factors/f-1/verify", with_factor(&aal("aal2"))),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+        ])
+        .await;
+        let manager = server.manager(dir.join("auth_session.json"));
+        let view = manager
+            .verify_signup("a@b.c".into(), "123 456".into(), false)
+            .await
+            .unwrap();
+        assert!(view.second_factor.totp && !view.second_factor.satisfied);
+        assert_eq!(
+            manager.require_active().await.unwrap_err().to_string(),
+            SECOND_FACTOR_MESSAGE
+        );
+        let view = manager.verify_totp("654321".into()).await.unwrap();
+        assert!(view.second_factor.satisfied);
+        let requests = server.finish().await;
+        assert_eq!(requests[0].body["type"], "email");
+        assert_eq!(requests[1].body["type"], "signup");
+        assert_eq!(requests[1].body["token"], "123456");
+        assert_eq!(requests[5].body, json!({"challenge_id":"c-1","code":"654321"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn ban_rows_parse_forever_temporary_expired_and_empty() {
-        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
-            .unwrap()
-            .to_utc();
-        let forever = parse_ban(
-            &json!({"user_id":"u","reason":"cheats","banned_until":null}),
-            now,
-        )
-        .unwrap();
+        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z").unwrap().to_utc();
+        let forever = parse_ban(&json!({"user_id":"u","reason":"cheats","banned_until":null}), now).unwrap();
         assert!(forever.forever && forever.until.is_none() && forever.reason == "cheats");
-        let temp = parse_ban(
-            &json!([{"user_id":"u","reason":"spam","banned_until":"2030-02-01T00:00:00+00:00"}]),
-            now,
-        )
-        .unwrap();
+        let temp = parse_ban(&json!([{"user_id":"u","reason":"spam","banned_until":"2030-02-01T00:00:00+00:00"}]), now).unwrap();
         assert!(!temp.forever && temp.until.as_deref() == Some("2030-02-01T00:00:00+00:00"));
-        assert!(parse_ban(
-            &json!({"user_id":"u","reason":"old","banned_until":"2029-12-31T00:00:00Z"}),
-            now
-        )
-        .is_none());
+        assert!(parse_ban(&json!({"user_id":"u","reason":"old","banned_until":"2029-12-31T00:00:00Z"}), now).is_none());
         assert!(parse_ban(&json!([]), now).is_none());
         assert!(parse_ban(&Value::Null, now).is_none());
         assert!(parse_ban(&json!({}), now).is_none());
@@ -941,34 +1345,20 @@ mod tests {
         let server = MockServer::start(vec![
             Reply::ok("/auth/v1/token?grant_type=password", session("a1", "r1")),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::ok(
-                "/rest/v1/rpc/my_active_ban",
-                json!([{"user_id":"u","reason":"cheats","banned_until":null}]),
-            ),
+            Reply::ok("/rest/v1/rpc/my_active_ban", json!([{"user_id":"u","reason":"cheats","banned_until":null}])),
+            Reply::error("/rest/v1/rpc/my_2fa_state", 404, json!({"code":"PGRST202"})),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::ok(
-                "/rest/v1/rpc/my_active_ban",
-                json!({"user_id":"u","reason":"cheats","banned_until":null}),
-            ),
+            Reply::ok("/rest/v1/rpc/my_active_ban", json!({"user_id":"u","reason":"cheats","banned_until":null})),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::error(
-                "/rest/v1/rpc/my_active_ban",
-                404,
-                json!({"code":"PGRST202"}),
-            ),
+            Reply::error("/rest/v1/rpc/my_active_ban", 404, json!({"code":"PGRST202"})),
+            Reply::ok("/rest/v1/rpc/my_2fa_state", json!({"totp":false,"email":false,"satisfied":true})),
         ])
         .await;
         let mut manager = server.manager(dir.join("auth_session.json"));
         manager.ban_check = true;
-        let view = manager
-            .login("a@b.c".into(), "secret1".into(), false)
-            .await
-            .unwrap();
+        let view = manager.login("a@b.c".into(), "secret1".into(), false).await.unwrap();
         assert!(view.ban.as_ref().unwrap().forever);
-        assert_eq!(
-            manager.require_active().await.unwrap_err().to_string(),
-            BAN_MESSAGE
-        );
+        assert_eq!(manager.require_active().await.unwrap_err().to_string(), BAN_MESSAGE);
         // RPC not live yet: fail open, the subscription still decides.
         manager.require_active().await.unwrap();
         let requests = server.finish().await;
@@ -1108,8 +1498,8 @@ mod tests {
         assert_eq!(account.username, "Nightfox");
         assert!(subscription_active(account.subscription.as_ref().unwrap()));
         let public = serde_json::to_value(&account).unwrap();
-        // username, email, id, subscription, ban — never tokens.
-        assert_eq!(public.as_object().unwrap().len(), 5);
+        // username, email, id, subscription, ban, second_factor — never tokens.
+        assert_eq!(public.as_object().unwrap().len(), 6);
         assert!(!public.to_string().contains("fixture-access"));
         assert!(!public.to_string().contains("fixture-refresh"));
         assert!(!public.to_string().contains("password"));

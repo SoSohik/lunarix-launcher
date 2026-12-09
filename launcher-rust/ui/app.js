@@ -16,7 +16,8 @@
     ["string", "number"].includes(typeof value) ? String(value).slice(0, 256) : fallback;
   const locked = () => !state.bridge || Boolean(state.busy) || state.running;
   const banned = () => Boolean(state.account?.ban);
-  const entitled = () => Boolean(state.account && !banned() && state.subscription?.active === true);
+  const needsSecondFactor = () => Boolean(state.account && state.account.second_factor?.satisfied === false);
+  const entitled = () => Boolean(state.account && !banned() && !needsSecondFactor() && state.subscription?.active === true);
   // Shared ban contract: banned_until NULL = forever.
   function banText() {
     const ban = state.account?.ban;
@@ -31,6 +32,7 @@
     const value = typeof error === "string" ? error : String(error?.message || "");
     if (/cancel|скасован/i.test(value)) return "Операцію скасовано.";
     if (/заблоковано/i.test(value)) return banText() || "Ваш акаунт заблоковано, зверніться в підтримку.";
+    if (/двофакторн/i.test(value)) return "Підтвердь вхід кодом двофакторного захисту у вкладці «Акаунт».";
     if (/акаунт\s+уже\s+існує|(?:user|account|email).*already.*(?:registered|exists)|already.*registered|user_already_exists|email_exists|duplicate.*email/i.test(value)) return "акаунт уже існує";
     if (/invalid.login|invalid.credentials|invalid password|невірн/i.test(value)) return "Перевір пошту й пароль та спробуй ще раз.";
     if (/email.*confirm|confirm.*email/i.test(value)) return "Підтвердь електронну пошту й повтори вхід.";
@@ -111,7 +113,7 @@
     $("play-button").disabled = disabled || !active || !state.clientKnown || state.dirty;
     $("update-client").hidden = !state.clientKnown || !state.client.installed;
     $("update-client").disabled = disabled || !active || state.dirty;
-    text("launch-hint", banned() ? banText() : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
+    text("launch-hint", banned() ? banText() : needsSecondFactor() ? "Підтвердь вхід кодом двофакторного захисту у вкладці «Акаунт»." : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
     text("access-title", banned() ? "Акаунт заблоковано" : !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
     text("access-description", banned() ? banText() : !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
     text("access-action", state.account ? "Переглянути підписку →" : "Перейти до акаунта →");
@@ -271,7 +273,7 @@
   }
   // Extensions mount once; navigation stays available even while commands wait.
   for (const extension of extensions) {
-    extension.mount?.({ invoke, operation, notify, state, tab, log, render, safeError, redact, locked,
+    extension.mount?.({ invoke, operation, notify, state, tab, log, render, safeError, redact, locked, finishAuth,
       refreshSettings: async () => { fillSettings(await invoke("get_settings")); render(); } });
     for (const item of extension.tabs || []) tabLabels[item.id] = item.label;
   }
@@ -368,9 +370,18 @@
     operation(mode, async () => {
       try {
         if (mode === "login") {
-          state.account = await invoke("login", { email, password, remember });
+          try { state.account = await invoke("login", { email, password, remember }); }
+          catch (error) {
+            // Unconfirmed signup: switch to the 6-digit code step and resend.
+            if (/Пошту не підтверджено/.test(String(error?.message || error))) {
+              state.pendingEmail = { email, remember, resentAt: 0 };
+              for (const extension of extensions) extension.pendingCode?.(true);
+              return;
+            }
+            throw error;
+          }
           await finishAuth();
-          notify("Вхід виконано.", true);
+          notify(needsSecondFactor() ? "Пароль правильний. Підтвердь вхід кодом двофакторного захисту." : "Вхід виконано.", true);
         } else if (mode === "signup") {
           const result = await invoke("signup", { email, password, username });
           if (result?.account) {
@@ -378,7 +389,11 @@
             await finishAuth();
           }
           setMode("login");
-          notify(state.account ? "Акаунт створено. Вхід виконано." : "Перевір пошту для підтвердження реєстрації. Після цього увійди в акаунт.", true);
+          if (!state.account && result?.confirmation_required) {
+            state.pendingEmail = { email, remember: true, resentAt: Date.now() };
+            for (const extension of extensions) extension.pendingCode?.(false);
+          }
+          notify(state.account ? "Акаунт створено. Вхід виконано." : "Ми надіслали 6-значний код на пошту. Введи його, щоб підтвердити акаунт.", true);
         } else {
           await invoke("recover", { email });
           notify("Якщо ця адреса зареєстрована, на неї надійде лист із відновленням доступу.", true);
