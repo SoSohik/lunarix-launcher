@@ -126,6 +126,8 @@
       mountSettingsExtras();
       mountUpdateBanner();
       setTimeout(() => { if (api.state.bridge) checkUpdates(); }, 4000);
+      // The UI is alive: the previous exe kept by a self-update can go now.
+      setTimeout(() => { if (api.state.bridge) api.invoke("cleanup_update_leftovers").catch(() => {}); }, 10000);
       setInterval(async () => {
         if (!api.state.bridge || !api.state.account || api.locked()) return;
         try { api.state.subscription = await api.invoke("my_subscription"); }

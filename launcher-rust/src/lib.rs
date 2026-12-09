@@ -327,22 +327,14 @@ async fn open_game_folder(state: State<'_, AppState>) -> Result<(), String> {
     tokio::fs::create_dir_all(&path)
         .await
         .map_err(|_| "Не вдалося створити папку гри")?;
-    #[cfg(windows)]
-    let mut command = tokio::process::Command::new("explorer.exe");
-    #[cfg(target_os = "macos")]
-    let mut command = tokio::process::Command::new("open");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = tokio::process::Command::new("xdg-open");
-    command
-        .arg(path)
-        .spawn()
-        .map_err(|_| "Не вдалося відкрити папку гри")?;
-    Ok(())
+    utilities::open_path(&path)
 }
 
 /// Python `cleanup_launcher_update_leftovers`: after a self-update (from the
 /// Python 2.2.x updater or from 2.3) remove `*.exe.old` / `*.exe.new` beside
-/// the running exe. The previous process may still be exiting, so retry.
+/// the running exe. The UI calls this only after it has loaded, so if the new
+/// exe cannot show its window (e.g. no WebView2) the old exe stays as rollback.
+#[tauri::command]
 fn cleanup_update_leftovers() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -372,7 +364,6 @@ fn cleanup_update_leftovers() {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            cleanup_update_leftovers();
             let data_dir = config::data_dir()?;
             let settings = config::load(&data_dir)?;
             app.manage(AppState {
@@ -456,7 +447,8 @@ pub fn run() {
             commands::launcher_update_apply,
             commands::client_update_check,
             commands::open_site,
-            commands::clear_data
+            commands::clear_data,
+            cleanup_update_leftovers
         ])
         .run(tauri::generate_context!())
         .expect("Не вдалося запустити Lunarix Launcher");

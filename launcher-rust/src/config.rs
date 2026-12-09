@@ -124,7 +124,23 @@ pub fn validate(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Windows: store `\\` paths. Python's tkinter folder picker saved `C:/…`,
+/// which broke "open folder" (Explorer showed Documents).
+fn normalized(mut settings: Settings) -> Settings {
+    if cfg!(windows) {
+        settings.game_dir = crate::utilities::normalize_windows_dir(&settings.game_dir);
+        if settings.java_path.contains('/') {
+            settings.java_path = settings.java_path.replace('/', "\\");
+        }
+    }
+    settings
+}
+
 pub fn load(dir: &Path) -> Result<Settings> {
+    load_raw(dir).map(normalized)
+}
+
+fn load_raw(dir: &Path) -> Result<Settings> {
     let path = dir.join("config.json");
     if !path.exists() {
         // One-time read-only import, with serde defaults for new fields.
@@ -145,6 +161,7 @@ pub fn load(dir: &Path) -> Result<Settings> {
 }
 
 pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
+    let settings = &normalized(settings.clone());
     validate(settings)?;
     std::fs::create_dir_all(dir).context("Не вдалося створити папку налаштувань")?;
     atomic_write(

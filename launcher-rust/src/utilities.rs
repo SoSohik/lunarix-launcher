@@ -66,32 +66,114 @@ pub(crate) async fn open_content_folder(
     open_path(&path)
 }
 
-fn opener() -> tokio::process::Command {
-    #[cfg(windows)]
-    let command = tokio::process::Command::new("explorer.exe");
-    #[cfg(target_os = "macos")]
-    let command = tokio::process::Command::new("open");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let command = tokio::process::Command::new("xdg-open");
-    command
+/// Windows spelling Explorer/ShellExecute accept. Paths imported from the
+/// Python launcher come from tkinter's `askdirectory`, which returns forward
+/// slashes (`C:/Users/…/lunarix client`); `explorer.exe` cannot parse such an
+/// argument and silently falls back to its default folder (Documents). Also
+/// strips `\\?\` verbatim prefixes, duplicate and trailing separators.
+pub fn normalize_windows_dir(path: &str) -> String {
+    let path = crate::launcher::normalize_windows_java_path(path.trim());
+    let unc = path.starts_with(r"\\") || path.starts_with("//");
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let c = if c == '/' { '\\' } else { c };
+        if c == '\\' && out.ends_with('\\') && !(unc && out.len() == 1) {
+            continue;
+        }
+        out.push(c);
+    }
+    let is_drive_root = out.len() == 3 && out.as_bytes()[1] == b':';
+    while out.ends_with('\\') && !is_drive_root && out.len() > 2 {
+        out.pop();
+    }
+    out
 }
 
-/// Open a launcher-chosen folder (never a UI-supplied path).
+/// Open a launcher-chosen folder (never a UI-supplied path). Windows uses
+/// `ShellExecuteW("open")` — exactly Python's `os.startfile` — instead of
+/// spawning `explorer.exe` with a re-quoted command line.
 pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
-    opener()
-        .arg(path)
-        .spawn()
-        .map_err(|_| "Не вдалося відкрити папку")?;
-    Ok(())
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(windows)]
+    {
+        let target = normalize_windows_dir(&path.to_string_lossy());
+        if !std::path::Path::new(&target).is_dir() {
+            return Err("Папку не знайдено".into());
+        }
+        shell_open(&target).map_err(|_| "Не вдалося відкрити папку".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(not(target_os = "macos"))]
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Не вдалося відкрити папку".into())
+    }
 }
 
 /// Open a fixed, validated https URL (the Lunarix site) in the browser.
 pub(crate) fn open_url(url: &str) -> Result<(), String> {
-    opener()
-        .arg(url)
-        .spawn()
-        .map_err(|_| "Не вдалося відкрити сайт")?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        shell_open(url).map_err(|_| "Не вдалося відкрити сайт".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(not(target_os = "macos"))]
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Не вдалося відкрити сайт".into())
+    }
+}
+
+#[cfg(windows)]
+fn shell_open(target: &str) -> Result<(), ()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut std::ffi::c_void;
+    }
+    let wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (operation, file) = (wide("open"), wide(target));
+    // SAFETY: valid NUL-terminated UTF-16 buffers outlive the call; null
+    // window/parameters/directory are allowed; SW_SHOWNORMAL = 1.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 /// Native "save as" dialog for exporting a JSON file.
@@ -201,6 +283,38 @@ mod tests {
             assert!(allowed_folder(invalid).is_none());
         }
         assert_eq!(allowed_folder("mods"), Some("mods"));
+    }
+
+    #[test]
+    fn explorer_paths_are_normalized_like_windows_expects() {
+        // tkinter (Python launcher) stores forward slashes: the owner's bug.
+        assert_eq!(
+            normalize_windows_dir("C:/Users/Гравець/OneDrive/Desktop/lunarix client"),
+            r"C:\Users\Гравець\OneDrive\Desktop\lunarix client"
+        );
+        assert_eq!(
+            normalize_windows_dir(r"C:/Users/x/lunarix client\mods"),
+            r"C:\Users\x\lunarix client\mods"
+        );
+        assert_eq!(
+            normalize_windows_dir(r"\\?\C:\Games\Lunarix\"),
+            r"C:\Games\Lunarix"
+        );
+        assert_eq!(
+            normalize_windows_dir(r"\\?\UNC\srv\share\mc"),
+            r"\\srv\share\mc"
+        );
+        assert_eq!(normalize_windows_dir("//srv/share/mc/"), r"\\srv\share\mc");
+        assert_eq!(
+            normalize_windows_dir(r"C:\\Games\\\Lunarix\\"),
+            r"C:\Games\Lunarix"
+        );
+        assert_eq!(normalize_windows_dir("C:/"), r"C:\");
+        assert_eq!(normalize_windows_dir(r" D:\mc "), r"D:\mc");
+        // A joined sub-folder (`game_dir.join("mods")`) keeps one separator.
+        let joined = std::path::Path::new("C:/Users/x/lunarix client").join("resourcepacks");
+        assert!(normalize_windows_dir(&joined.to_string_lossy())
+            .ends_with(r"lunarix client\resourcepacks"));
     }
 }
 
