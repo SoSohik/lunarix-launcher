@@ -93,7 +93,10 @@ pub fn parse_ban(data: &Value, now: DateTime<Utc>) -> Option<BanInfo> {
         Value::Object(_) => data,
         _ => return None,
     };
-    if row.get("user_id").is_none() && row.get("reason").is_none() && row.get("banned_until").is_none() {
+    if row.get("user_id").is_none()
+        && row.get("reason").is_none()
+        && row.get("banned_until").is_none()
+    {
         return None;
     }
     let until = match row.get("banned_until") {
@@ -173,7 +176,10 @@ fn token_aal(token: &str) -> Option<String> {
 
 /// Safe id for a URL path segment (factor ids are UUIDs).
 fn path_id(id: &str) -> Result<&str> {
-    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         Ok(id)
     } else {
         Err(anyhow!(RETRY_MESSAGE))
@@ -410,7 +416,8 @@ impl AuthManager {
         Ok(SignupResult {
             account: None,
             confirmation_required: true,
-            message: "Ми надіслали 6-значний код на пошту. Введи його, щоб підтвердити акаунт.".into(),
+            message: "Ми надіслали 6-значний код на пошту. Введи його, щоб підтвердити акаунт."
+                .into(),
         })
     }
 
@@ -575,7 +582,10 @@ impl AuthManager {
             Ok(data) if data.get("satisfied").and_then(Value::as_bool).is_some() => SecondFactor {
                 totp: data.get("totp").and_then(Value::as_bool).unwrap_or(totp),
                 email: data.get("email").and_then(Value::as_bool).unwrap_or(false),
-                satisfied: data.get("satisfied").and_then(Value::as_bool).unwrap_or(false),
+                satisfied: data
+                    .get("satisfied")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
             _ => local,
         };
@@ -605,7 +615,12 @@ impl AuthManager {
     }
 
     /// §1: confirm signup with the 6-digit email code (retry `signup` type).
-    pub async fn verify_signup(&self, email: String, code: String, remember: bool) -> Result<AccountView> {
+    pub async fn verify_signup(
+        &self,
+        email: String,
+        code: String,
+        remember: bool,
+    ) -> Result<AccountView> {
         validate_email(&email)?;
         let code = validate_code(&code)?;
         let mut state = self.state.lock().await;
@@ -664,7 +679,12 @@ impl AuthManager {
 
     async fn totp_challenge_verify(&self, token: &str, factor: &str, code: &str) -> Result<Value> {
         let challenge = self
-            .request(&format!("/auth/v1/factors/{factor}/challenge"), &json!({}), Some(token), None)
+            .request(
+                &format!("/auth/v1/factors/{factor}/challenge"),
+                &json!({}),
+                Some(token),
+                None,
+            )
             .await
             .map_err(|e| anyhow!(e.message(false)))?;
         let challenge_id = challenge
@@ -700,7 +720,8 @@ impl AuthManager {
             qr_code: text(data.pointer("/totp/qr_code")),
             secret: text(data.pointer("/totp/secret")),
         };
-        if enrollment.factor_id.is_empty() || !enrollment.qr_code.starts_with("data:image/svg+xml") {
+        if enrollment.factor_id.is_empty() || !enrollment.qr_code.starts_with("data:image/svg+xml")
+        {
             return Err(anyhow!(RETRY_MESSAGE));
         }
         Ok(enrollment)
@@ -726,9 +747,15 @@ impl AuthManager {
             .and_then(|s| s.user.verified_totp())
             .ok_or_else(|| anyhow!("Застосунок-автентифікатор не підключено."))?;
         let factor = path_id(&factor)?.to_owned();
-        self.request_with(reqwest::Method::DELETE, &format!("/auth/v1/factors/{factor}"), &json!({}), Some(&token), None)
-            .await
-            .map_err(|e| anyhow!(e.message(false)))?;
+        self.request_with(
+            reqwest::Method::DELETE,
+            &format!("/auth/v1/factors/{factor}"),
+            &json!({}),
+            Some(&token),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow!(e.message(false)))?;
         self.rotate_locked(&mut state).await?;
         self.second_factor_locked(&mut state).await;
         self.persist(&mut state)?;
@@ -749,7 +776,9 @@ impl AuthManager {
             })?;
         match data.get("error").and_then(Value::as_str) {
             None => Ok(()),
-            Some("rate_limited") => Err(anyhow!("Код уже надіслано. Зачекай хвилину й спробуй ще раз.")),
+            Some("rate_limited") => Err(anyhow!(
+                "Код уже надіслано. Зачекай хвилину й спробуй ще раз."
+            )),
             Some(_) => Err(anyhow!("Код на пошту поки недоступний. Спробуй пізніше.")),
         }
     }
@@ -785,9 +814,14 @@ impl AuthManager {
     pub async fn disable_email_code(&self) -> Result<AccountView> {
         let mut state = self.state.lock().await;
         let token = Self::token(&state)?;
-        self.request("/rest/v1/rpc/set_email_2fa", &json!({"p_enabled": false}), Some(&token), None)
-            .await
-            .map_err(|e| anyhow!(e.message(false)))?;
+        self.request(
+            "/rest/v1/rpc/set_email_2fa",
+            &json!({"p_enabled": false}),
+            Some(&token),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow!(e.message(false)))?;
         self.second_factor_locked(&mut state).await;
         state.view()
     }
@@ -892,8 +926,14 @@ impl AuthManager {
         access_token: Option<&str>,
         redirect_to: Option<&str>,
     ) -> std::result::Result<Value, RequestError> {
-        self.request_with(reqwest::Method::POST, path, payload, access_token, redirect_to)
-            .await
+        self.request_with(
+            reqwest::Method::POST,
+            path,
+            payload,
+            access_token,
+            redirect_to,
+        )
+        .await
     }
 
     async fn request_with(
@@ -1273,7 +1313,10 @@ mod tests {
         }
         use base64::Engine;
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"aal":"aal2"}"#);
-        assert_eq!(token_aal(&format!("h.{payload}.s")).as_deref(), Some("aal2"));
+        assert_eq!(
+            token_aal(&format!("h.{payload}.s")).as_deref(),
+            Some("aal2")
+        );
         assert!(token_aal("garbage").is_none());
         assert!(path_id("../x").is_err());
         assert!(path_id("2b5d0c1e-aaaa-4bbb-8ccc-1234567890ab").is_ok());
@@ -1287,12 +1330,14 @@ mod tests {
         let aal = |level: &str| {
             format!(
                 "h.{}.s",
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"aal":"{level}"}}"#))
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(format!(r#"{{"aal":"{level}"}}"#))
             )
         };
         let with_factor = |access: &str| {
             let mut value = session(access, "r");
-            value["user"]["factors"] = json!([{"id":"f-1","factor_type":"totp","status":"verified"}]);
+            value["user"]["factors"] =
+                json!([{"id":"f-1","factor_type":"totp","status":"verified"}]);
             value
         };
         let server = MockServer::start(vec![
@@ -1321,18 +1366,35 @@ mod tests {
         assert_eq!(requests[0].body["type"], "email");
         assert_eq!(requests[1].body["type"], "signup");
         assert_eq!(requests[1].body["token"], "123456");
-        assert_eq!(requests[5].body, json!({"challenge_id":"c-1","code":"654321"}));
+        assert_eq!(
+            requests[5].body,
+            json!({"challenge_id":"c-1","code":"654321"})
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn ban_rows_parse_forever_temporary_expired_and_empty() {
-        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z").unwrap().to_utc();
-        let forever = parse_ban(&json!({"user_id":"u","reason":"cheats","banned_until":null}), now).unwrap();
+        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        let forever = parse_ban(
+            &json!({"user_id":"u","reason":"cheats","banned_until":null}),
+            now,
+        )
+        .unwrap();
         assert!(forever.forever && forever.until.is_none() && forever.reason == "cheats");
-        let temp = parse_ban(&json!([{"user_id":"u","reason":"spam","banned_until":"2030-02-01T00:00:00+00:00"}]), now).unwrap();
+        let temp = parse_ban(
+            &json!([{"user_id":"u","reason":"spam","banned_until":"2030-02-01T00:00:00+00:00"}]),
+            now,
+        )
+        .unwrap();
         assert!(!temp.forever && temp.until.as_deref() == Some("2030-02-01T00:00:00+00:00"));
-        assert!(parse_ban(&json!({"user_id":"u","reason":"old","banned_until":"2029-12-31T00:00:00Z"}), now).is_none());
+        assert!(parse_ban(
+            &json!({"user_id":"u","reason":"old","banned_until":"2029-12-31T00:00:00Z"}),
+            now
+        )
+        .is_none());
         assert!(parse_ban(&json!([]), now).is_none());
         assert!(parse_ban(&Value::Null, now).is_none());
         assert!(parse_ban(&json!({}), now).is_none());
@@ -1345,20 +1407,39 @@ mod tests {
         let server = MockServer::start(vec![
             Reply::ok("/auth/v1/token?grant_type=password", session("a1", "r1")),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::ok("/rest/v1/rpc/my_active_ban", json!([{"user_id":"u","reason":"cheats","banned_until":null}])),
+            Reply::ok(
+                "/rest/v1/rpc/my_active_ban",
+                json!([{"user_id":"u","reason":"cheats","banned_until":null}]),
+            ),
             Reply::error("/rest/v1/rpc/my_2fa_state", 404, json!({"code":"PGRST202"})),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::ok("/rest/v1/rpc/my_active_ban", json!({"user_id":"u","reason":"cheats","banned_until":null})),
+            Reply::ok(
+                "/rest/v1/rpc/my_active_ban",
+                json!({"user_id":"u","reason":"cheats","banned_until":null}),
+            ),
             Reply::ok("/rest/v1/rpc/my_subscription", active()),
-            Reply::error("/rest/v1/rpc/my_active_ban", 404, json!({"code":"PGRST202"})),
-            Reply::ok("/rest/v1/rpc/my_2fa_state", json!({"totp":false,"email":false,"satisfied":true})),
+            Reply::error(
+                "/rest/v1/rpc/my_active_ban",
+                404,
+                json!({"code":"PGRST202"}),
+            ),
+            Reply::ok(
+                "/rest/v1/rpc/my_2fa_state",
+                json!({"totp":false,"email":false,"satisfied":true}),
+            ),
         ])
         .await;
         let mut manager = server.manager(dir.join("auth_session.json"));
         manager.ban_check = true;
-        let view = manager.login("a@b.c".into(), "secret1".into(), false).await.unwrap();
+        let view = manager
+            .login("a@b.c".into(), "secret1".into(), false)
+            .await
+            .unwrap();
         assert!(view.ban.as_ref().unwrap().forever);
-        assert_eq!(manager.require_active().await.unwrap_err().to_string(), BAN_MESSAGE);
+        assert_eq!(
+            manager.require_active().await.unwrap_err().to_string(),
+            BAN_MESSAGE
+        );
         // RPC not live yet: fail open, the subscription still decides.
         manager.require_active().await.unwrap();
         let requests = server.finish().await;

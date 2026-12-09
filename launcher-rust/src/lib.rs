@@ -146,7 +146,11 @@ async fn confirm_totp(
     code: String,
 ) -> Result<AccountView, String> {
     let _op = state.begin(3)?;
-    state.auth.confirm_totp(factor_id, code).await.map_err(error)
+    state
+        .auth
+        .confirm_totp(factor_id, code)
+        .await
+        .map_err(error)
 }
 
 #[tauri::command]
@@ -167,7 +171,11 @@ async fn verify_email_code(
     enable: bool,
 ) -> Result<AccountView, String> {
     let _op = state.begin(3)?;
-    state.auth.verify_email_code(code, enable).await.map_err(error)
+    state
+        .auth
+        .verify_email_code(code, enable)
+        .await
+        .map_err(error)
 }
 
 #[tauri::command]
