@@ -26,6 +26,8 @@ if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
             os.environ["TK_LIBRARY"] = p
             break
 import json
+import re
+import webbrowser
 import time
 import threading
 import concurrent.futures
@@ -111,6 +113,10 @@ from core.downloader import (
     cleanup_launcher_update_leftovers,
     LAUNCHER_VERSION,
 )
+from core.supabase_auth import (
+    AccountSession, SITE_URL, clear_session, load_cached_session, revoke_session,
+    supabase_sign_in, supabase_sign_up, subscription_active, subscription_label,
+)
 from core.launcher import launch_minecraft
 from core.modrinth import (
     search_modrinth_mods,
@@ -128,14 +134,6 @@ from core.curseforge import (
 from core.i18n import t
 from core.cloud_configs import (
     get_base_dir,
-    sign_in_nickname,
-    sign_up_nickname,
-    load_auth,
-    save_auth,
-    clear_auth,
-    verify_account_valid,
-    update_user_password,
-    find_account_by_identifier,
     list_cloud_configs,
     get_cloud_config_by_id,
     publish_cloud_config,
@@ -147,22 +145,11 @@ from core.cloud_configs import (
     accept_friend_request,
     decline_or_cancel_request,
     remove_friendship,
-    get_hwid,
-    get_hwid_registered_count,
-    send_email_verification_code,
-    verify_email_code,
-    register_with_email_and_hwid,
-    request_username_rename,
-    get_pending_rename_request,
-    get_account_email,
-    request_account_deletion_code,
-    confirm_account_deletion,
     send_global_chat_message,
     fetch_global_chat_messages,
     load_json_file_safe,
     sanitize_config_encoding,
     fix_mojibake_text,
-    update_player_presence,
     fetch_players_presence,
     list_community_resourcepacks,
     publish_community_resourcepack,
@@ -882,533 +869,124 @@ class LauncherUpdateModal(ctk.CTkFrame):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  Supabase Auth Modal Window (Nickname + Password + Forgot Password + OTP)
+#  Supabase Auth Modal Window (Email + Password)
 # ══════════════════════════════════════════════════════════════════════════════
 class SupabaseAuthModal(ctk.CTkToplevel):
-    """Standalone Frosted Glass Login, Registration & Password Reset Window without Launcher behind."""
+    """Email/password Supabase Auth. Legacy nickname credentials are not accepted."""
     def __init__(self, parent, on_success, initial_error=None, **kwargs):
         super().__init__(parent)
-        self.parent = parent
-        self.on_success = on_success
-        self.mode = "login"  # "login", "register", "forgot"
-        self.code_sent = False
-        self.resend_timer_id = None
-        self.resend_seconds_left = 0
-        self.active_reset_user = ""
-        self.active_reset_email = ""
-
-        self.title("LUNARIX CLIENT · Авторизація")
-        self.geometry("420x620")
+        self.parent, self.on_success = parent, on_success
+        self.mode = "login"
+        self.title("LUNARIX · Вхід")
+        self.geometry("440x650")
         self.resizable(False, False)
-        self.configure(fg_color="#0c0f14")
-        self.attributes("-topmost", True)
-        apply_windows_modern_style(self)
-
-        self.update_idletasks()
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        x = max(0, (sw - 420) // 2)
-        y = max(0, (sh - 620) // 2)
-        self.geometry(f"420x620+{x}+{y}")
-
-        icon_path = os.path.join(BASE_DIR, "assets", "icon.ico")
-        if os.path.exists(icon_path):
-            try:
-                self.iconbitmap(icon_path)
-            except Exception:
-                pass
-
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._build_ui(initial_error)
-
-    def _on_close(self):
-        if not getattr(self.parent, "is_authenticated", False):
-            self.parent.destroy()
-            sys.exit(0)
-        else:
-            self.destroy()
-
-    def _build_ui(self, initial_error=None):
-        # Brand mark
-        icon_png = os.path.join(BASE_DIR, "assets", "icon.png")
-        if os.path.exists(icon_png):
-            try:
-                _logo = Image.open(icon_png)
-                self._logo_img = ctk.CTkImage(light_image=_logo, dark_image=_logo, size=(56, 56))
-                ctk.CTkLabel(self, image=self._logo_img, text="").pack(pady=(26, 0))
-            except Exception:
-                pass
-
-        # Header title
-        self.title_lbl = ctk.CTkLabel(
-            self,
-            text="ВХІД ДО LUNARIX",
-            font=ctk.CTkFont(family=DISPLAY_FONT, size=24, weight=DISPLAY_WEIGHT),
-            text_color="#dfe5ee"
-        )
-        self.title_lbl.pack(pady=(20, 2))
-
-        self.sub_lbl = ctk.CTkLabel(
-            self,
-            text="Увійдіть за допомогою нікнейму та паролю",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=TEXT_MUTED
-        )
-        self.sub_lbl.pack(pady=(0, 10))
-
-        # Inputs container
-        self.form = ctk.CTkFrame(self, fg_color="transparent")
-        self.form.pack(fill="x", padx=28)
-
-        # Username / Identifier
-        self.username_lbl = ctk.CTkLabel(self.form, text="Нікнейм гравця", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color=TEXT_WHITE)
-        self.username_lbl.pack(anchor="w", pady=(0, 2))
-        self.username_entry = ctk.CTkEntry(
-            self.form, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
-            placeholder_text="Введіть ваш нікнейм",
-            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
-        )
-        self.username_entry.pack(fill="x", pady=(0, 8))
-
-        # Email Container (for register mode)
-        self.email_container = ctk.CTkFrame(self.form, fg_color="transparent")
-        ctk.CTkLabel(self.email_container, text="Електронна пошта (для підтвердження)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color=TEXT_WHITE).pack(anchor="w", pady=(0, 2))
-        self.email_entry = ctk.CTkEntry(
-            self.email_container, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
-            placeholder_text="name@example.com",
-            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
-        )
-        self.email_entry.pack(fill="x")
-
-        # Password Container (with Eye toggle)
-        self.pwd_container = ctk.CTkFrame(self.form, fg_color="transparent")
-        self.pwd_container.pack(fill="x", pady=(0, 4))
-
-        self.pwd_lbl = ctk.CTkLabel(self.pwd_container, text="Пароль", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color=TEXT_WHITE)
-        self.pwd_lbl.pack(anchor="w", pady=(0, 2))
-
-        pwd_row = ctk.CTkFrame(self.pwd_container, fg_color="transparent")
-        pwd_row.pack(fill="x")
-        self.pwd_entry = ctk.CTkEntry(
-            pwd_row, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
-            show="•", placeholder_text="Введіть пароль",
-            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
-        )
-        self.pwd_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
-        self.eye_btn = ctk.CTkButton(
-            pwd_row, text="👁", width=36, height=34,
-            font=ctk.CTkFont(family="Segoe UI", size=14),
-            fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
-            command=self._toggle_pwd_visibility
-        )
-        self.eye_btn.pack(side="right")
-
-        # Forgot password button (Login mode)
-        self.forgot_btn = ctk.CTkButton(
-            self.form, text="Забули пароль? Змінити пароль",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color="transparent", hover_color="#171b24",
-            text_color="#dfe5ee", height=20,
-            command=self._switch_to_forgot
-        )
-        self.forgot_btn.pack(anchor="e", pady=(2, 6))
-
-        # Code Container (Step 2: OTP Code + Resend / Change email)
-        self.code_container = ctk.CTkFrame(self.form, fg_color="transparent")
-        ctk.CTkLabel(self.code_container, text="6-значний код з пошти", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color="#6fe3ff").pack(anchor="w", pady=(0, 2))
-        self.code_entry = ctk.CTkEntry(
-            self.code_container, height=34, font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            placeholder_text="Введіть 6 цифр з пошти",
-            fg_color="#0c0f14", border_color="#232936", corner_radius=10
-        )
-        self.code_entry.pack(fill="x", pady=(0, 6))
-
-        # New Password container for Forgot Password step 2
-        self.new_pwd_container = ctk.CTkFrame(self.code_container, fg_color="transparent")
-        ctk.CTkLabel(self.new_pwd_container, text="Новий пароль (від 4 символів)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color=TEXT_WHITE).pack(anchor="w", pady=(0, 2))
-        np_row = ctk.CTkFrame(self.new_pwd_container, fg_color="transparent")
-        np_row.pack(fill="x", pady=(0, 6))
-        self.new_pwd_entry = ctk.CTkEntry(
-            np_row, height=34, font=ctk.CTkFont(family="Segoe UI", size=12),
-            show="•", placeholder_text="Введіть новий пароль",
-            fg_color="#0c0f14", border_color=BORDER_GLASS, corner_radius=10
-        )
-        self.new_pwd_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.new_eye_btn = ctk.CTkButton(
-            np_row, text="👁", width=36, height=34,
-            font=ctk.CTkFont(family="Segoe UI", size=14),
-            fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
-            command=self._toggle_new_pwd_visibility
-        )
-        self.new_eye_btn.pack(side="right")
-
-        # Buttons row: Change Email + Resend Code (40s timer)
-        code_actions_row = ctk.CTkFrame(self.code_container, fg_color="transparent")
-        code_actions_row.pack(fill="x", pady=(2, 6))
-
-        self.btn_change_email = ctk.CTkButton(
-            code_actions_row, text="✏️ Змінити email",
-            font=ctk.CTkFont(family="Segoe UI", size=10),
-            fg_color="#1a1e28", hover_color="#323a4d", text_color="#9aa3b5",
-            height=28, corner_radius=8, command=self._handle_change_email
-        )
-        self.btn_change_email.pack(side="left", fill="x", expand=True, padx=(0, 4))
-
-        self.btn_resend_code = ctk.CTkButton(
-            code_actions_row, text="Повторити (40с)",
-            font=ctk.CTkFont(family="Segoe UI", size=10),
-            fg_color="#1a1e28", hover_color="#232936", text_color="#6fe3ff",
-            height=28, corner_radius=8, command=self._handle_resend_code,
-            state="disabled"
-        )
-        self.btn_resend_code.pack(side="right", fill="x", expand=True, padx=(4, 0))
-
-        # Remember Me Checkbox
-        self.remember_cb = ctk.CTkCheckBox(
-            self.form, text="Запам'ятати мене", font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=TEXT_MUTED, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER
-        )
+        self.configure(fg_color=BG_MAIN)
+        self.protocol("WM_DELETE_WINDOW", parent._on_close)
+        self.after(100, lambda: apply_windows_modern_style(self))
+        ctk.CTkLabel(self, text="LUNARIX", text_color=ACCENT_BLUE,
+                     font=ctk.CTkFont(family=DISPLAY_FONT, size=44, weight=DISPLAY_WEIGHT)).pack(pady=(32, 0))
+        self.title_lbl = ctk.CTkLabel(self, text="ВХІД ДО АКАУНТУ", text_color=TEXT_WHITE,
+                                    font=ui_font(size=18, weight="bold"))
+        self.title_lbl.pack(pady=(8, 6))
+        ctk.CTkLabel(self, text="Email + пароль · єдиний акаунт із сайтом",
+                     text_color=TEXT_MUTED, font=ui_font(size=12)).pack()
+        fields = ctk.CTkFrame(self, fg_color=BG_GLASS_CARD, corner_radius=18)
+        fields.pack(fill="x", padx=28, pady=(20, 12))
+        self.username_container = ctk.CTkFrame(fields, fg_color="transparent")
+        ctk.CTkLabel(self.username_container, text="Нікнейм гравця", anchor="w",
+                     text_color=TEXT_MUTED).pack(fill="x")
+        self.username_entry = ctk.CTkEntry(self.username_container, placeholder_text="Player",
+                                          height=40, fg_color=BG_GLASS_INNER)
+        self.username_entry.pack(fill="x", pady=(2, 8))
+        self.email_container = ctk.CTkFrame(fields, fg_color="transparent")
+        self.email_container.pack(fill="x", padx=18, pady=(16, 0))
+        ctk.CTkLabel(self.email_container, text="Email", anchor="w",
+                     text_color=TEXT_MUTED).pack(fill="x")
+        self.email_entry = ctk.CTkEntry(self.email_container, placeholder_text="you@example.com",
+                                       height=40, fg_color=BG_GLASS_INNER)
+        self.email_entry.pack(fill="x", pady=(2, 8))
+        self.pwd_container = ctk.CTkFrame(fields, fg_color="transparent")
+        self.pwd_container.pack(fill="x", padx=18)
+        ctk.CTkLabel(self.pwd_container, text="Пароль", anchor="w",
+                     text_color=TEXT_MUTED).pack(fill="x")
+        self.pwd_entry = ctk.CTkEntry(self.pwd_container, show="•", height=40,
+                                     fg_color=BG_GLASS_INNER, placeholder_text="Мінімум 6 символів")
+        self.pwd_entry.pack(fill="x", pady=(2, 12))
+        self.remember_cb = ctk.CTkCheckBox(fields, text="Запам’ятати сесію на цьому ПК",
+                                          font=ui_font(size=12), text_color=TEXT_MUTED)
+        self.remember_cb.pack(anchor="w", padx=18, pady=(0, 16))
         self.remember_cb.select()
-        self.remember_cb.pack(anchor="w", pady=(4, 8))
-
-        # Status Message Label
-        self.msg_lbl = ctk.CTkLabel(
-            self, text=initial_error or "",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#ff7a85" if initial_error else "#6fe3ff",
-            wraplength=340, justify="center"
-        )
-        self.msg_lbl.pack(pady=(0, 6))
-
-        # Action Button (Login / Register / Reset)
-        self.action_btn = ctk.CTkButton(
-            self,
-            text="УВІЙТИ",
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
-            height=40, corner_radius=12,
-            command=self._handle_action
-        , text_color=ACCENT_INK)
-        self.action_btn.pack(fill="x", padx=28, pady=(0, 8))
-
-        # Mode switch button
-        self.switch_btn = ctk.CTkButton(
-            self,
-            text="Немає акаунту? Створити новий",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            fg_color="transparent", hover_color="#1a1e28",
-            text_color=ACCENT_CYAN,
-            command=self._toggle_mode
-        )
-        self.switch_btn.pack(pady=(0, 16))
-
-    def _toggle_pwd_visibility(self):
-        if self.pwd_entry.cget("show") == "•":
-            self.pwd_entry.configure(show="")
-            self.eye_btn.configure(fg_color="#22c3f0", text_color=TEXT_WHITE)
-        else:
-            self.pwd_entry.configure(show="•")
-            self.eye_btn.configure(fg_color="#1a1e28", text_color=TEXT_WHITE)
-
-    def _toggle_new_pwd_visibility(self):
-        if self.new_pwd_entry.cget("show") == "•":
-            self.new_pwd_entry.configure(show="")
-            self.new_eye_btn.configure(fg_color="#22c3f0", text_color=TEXT_WHITE)
-        else:
-            self.new_pwd_entry.configure(show="•")
-            self.new_eye_btn.configure(fg_color="#1a1e28", text_color=TEXT_WHITE)
-
-    def _start_resend_timer(self, seconds=40):
-        if self.resend_timer_id:
-            try:
-                self.after_cancel(self.resend_timer_id)
-            except Exception:
-                pass
-        self.resend_seconds_left = seconds
-        self._tick_resend_timer()
-
-    def _tick_resend_timer(self):
-        if not self.winfo_exists():
-            return
-        if self.resend_seconds_left > 0:
-            self.btn_resend_code.configure(
-                state="disabled",
-                text=f"Повторити ({self.resend_seconds_left}с)",
-                fg_color="#1a1e28",
-                text_color=TEXT_MUTED
-            )
-            self.resend_seconds_left -= 1
-            self.resend_timer_id = self.after(1000, self._tick_resend_timer)
-        else:
-            self.btn_resend_code.configure(
-                state="normal",
-                text="🔄 Надіслати повторно",
-                fg_color="#1a1e28",
-                hover_color="#232936",
-                text_color="#6fe3ff"
-            )
-            self.resend_timer_id = None
-
-    def _handle_change_email(self):
-        self.code_sent = False
-        self.code_container.pack_forget()
-        self.new_pwd_container.pack_forget()
-        self.email_container.pack(fill="x", pady=(0, 8))
-        self.email_entry.focus()
-        btn_text = "ОТРИМАТИ КОД З ПОШТИ" if self.mode == "register" else "ОТРИМАТИ КОД НА ПОШТУ"
-        self.action_btn.configure(state="normal", text=btn_text)
-        self.msg_lbl.configure(text="Введіть правильну адресу пошти та надішліть код", text_color="#6fe3ff")
-
-    def _handle_resend_code(self):
-        if self.mode == "register":
-            uname = self.username_entry.get().strip()
-            email = self.email_entry.get().strip()
-            if email:
-                self.action_btn.configure(state="disabled", text="Повторне надсилання...")
-                def resend_worker():
-                    ok, code = send_email_verification_code(email, uname, action="register")
-                    self.after(0, lambda: self._on_code_sent(email))
-                threading.Thread(target=resend_worker, daemon=True).start()
-        elif self.mode == "forgot":
-            if self.active_reset_email and self.active_reset_user:
-                self.action_btn.configure(state="disabled", text="Повторне надсилання...")
-                def resend_forgot():
-                    ok, code = send_email_verification_code(self.active_reset_email, self.active_reset_user, action="reset_password")
-                    self.after(0, lambda: self._on_code_sent(self.active_reset_email))
-                threading.Thread(target=resend_forgot, daemon=True).start()
-
-    def _switch_to_forgot(self):
-        self.mode = "forgot"
-        self.code_sent = False
-        self.msg_lbl.configure(text="")
-        self.title_lbl.configure(text="ВІДНОВЛЕННЯ ПАРОЛЮ")
-        self.sub_lbl.configure(text="Введіть нікнейм або прив'язану пошту")
-        self.username_lbl.configure(text="Нікнейм або Email")
-        self.username_entry.configure(placeholder_text="Нікнейм або електронна пошта")
-        self.email_container.pack_forget()
-        self.pwd_container.pack_forget()
-        self.code_container.pack_forget()
-        self.forgot_btn.pack_forget()
-        self.remember_cb.pack_forget()
-        self.action_btn.configure(state="normal", text="ОТРИМАТИ КОД НА ПОШТУ")
-        self.switch_btn.configure(text="← Повернутися до входу")
+        self.msg_lbl = ctk.CTkLabel(self, text=initial_error or "", wraplength=375,
+                                    text_color="#ff7a85", font=ui_font(size=12), height=46)
+        self.msg_lbl.pack(fill="x", padx=28, pady=(0, 8))
+        self.action_btn = ctk.CTkButton(self, text="УВІЙТИ", height=44, corner_radius=12,
+                                        font=ui_font(size=13, weight="bold"),
+                                        fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
+                                        text_color=ACCENT_INK, command=self._handle_action)
+        self.action_btn.pack(fill="x", padx=28)
+        self.switch_btn = ctk.CTkButton(self, text="Немає акаунту? Зареєструватись",
+                                        fg_color="transparent", hover_color=BG_HOVER,
+                                        text_color=ACCENT_BLUE, command=self._toggle_mode)
+        self.switch_btn.pack(pady=(8, 4))
+        ctk.CTkLabel(self, text="Старий вхід за нікнеймом більше не працює.\nСтворіть акаунт з email заново.",
+                     text_color=TEXT_FAINT, font=ui_font(size=11)).pack(pady=(4, 12))
+        self.bind("<Return>", lambda event: self._handle_action())
+        self.email_entry.focus_set()
 
     def _toggle_mode(self):
-        if self.mode == "forgot":
-            self.mode = "login"
-        elif self.mode == "login":
-            self.mode = "register"
+        self.mode = "register" if self.mode == "login" else "login"
+        register = self.mode == "register"
+        if register:
+            self.username_container.pack(fill="x", padx=18, pady=(12, 0), before=self.email_container)
         else:
-            self.mode = "login"
-
-        self.code_sent = False
+            self.username_container.pack_forget()
+        self.title_lbl.configure(text="СТВОРИТИ АКАУНТ" if register else "ВХІД ДО АКАУНТУ")
+        self.action_btn.configure(text="ЗАРЕЄСТРУВАТИСЬ" if register else "УВІЙТИ")
+        self.switch_btn.configure(text="Вже є акаунт? Увійти" if register else "Немає акаунту? Зареєструватись")
         self.msg_lbl.configure(text="")
-
-        if self.mode == "register":
-            self.title_lbl.configure(text="РЕЄСТРАЦІЯ АКАУНТУ")
-            self.sub_lbl.configure(text="Прив'язка пошти + ліміт 3 акаунти на ПК (HWID)")
-            self.username_lbl.configure(text="Нікнейм гравця")
-            self.username_entry.configure(placeholder_text="Введіть ваш нікнейм")
-            self.email_container.pack(fill="x", pady=(0, 8))
-            self.pwd_container.pack(fill="x", pady=(0, 4))
-            self.code_container.pack_forget()
-            self.new_pwd_container.pack_forget()
-            self.forgot_btn.pack_forget()
-            self.remember_cb.pack(anchor="w", pady=(4, 8))
-            self.action_btn.configure(state="normal", text="ОТРИМАТИ КОД З ПОШТИ")
-            self.switch_btn.configure(text="Вже маєте акаунт? Увійти")
-        elif self.mode == "login":
-            self.title_lbl.configure(text="ВХІД ДО LUNARIX")
-            self.sub_lbl.configure(text="Увійдіть за допомогою нікнейму та паролю")
-            self.username_lbl.configure(text="Нікнейм гравця")
-            self.username_entry.configure(placeholder_text="Введіть ваш нікнейм")
-            self.email_container.pack_forget()
-            self.pwd_container.pack(fill="x", pady=(0, 4))
-            self.code_container.pack_forget()
-            self.new_pwd_container.pack_forget()
-            self.forgot_btn.pack(anchor="e", pady=(2, 6))
-            self.remember_cb.pack(anchor="w", pady=(4, 8))
-            self.action_btn.configure(state="normal", text="УВІЙТИ")
-            self.switch_btn.configure(text="Немає акаунту? Створити новий")
-
-    def _on_code_sent(self, target_email):
-        self.code_sent = True
-        self.email_container.pack_forget()
-        self.code_container.pack(fill="x", pady=(0, 8))
-        self.code_entry.delete(0, "end")
-        self.code_entry.focus()
-        self._start_resend_timer(40)
-        if self.mode == "register":
-            self.action_btn.configure(state="normal", text="ПІДТВЕРДИТИ КОД ТА ЗАРЕЄСТРУВАТИСЯ")
-        else:
-            self.new_pwd_container.pack(fill="x", pady=(0, 6))
-            self.action_btn.configure(state="normal", text="ПІДТВЕРДИТИ ТА ЗМІНИТИ ПАРОЛЬ")
-        self.msg_lbl.configure(text=f"Код підтвердження надіслано на {target_email}!", text_color="#6fe3ff")
 
     def _handle_action(self):
-        uname = self.username_entry.get().strip()
-
-        # ─── 1. FORGOT PASSWORD MODE ──────────────────────────────────────────
-        if self.mode == "forgot":
-            if not uname:
-                self.msg_lbl.configure(text="Введіть нікнейм або електронну пошту!", text_color="#ff7a85")
-                return
-
-            if not self.code_sent:
-                self.action_btn.configure(state="disabled", text="Пошук акаунта та надсилання коду...")
-                self.msg_lbl.configure(text="")
-
-                def forgot_send_worker():
-                    user, email = find_account_by_identifier(uname)
-                    if not user and not email:
-                        self.after(0, lambda: self._on_fail("Акаунт із такими даними не знайдено!"))
-                        return
-                    target_email = email or get_account_email(user or uname)
-                    if not target_email or "@" not in target_email or target_email.endswith("@lunarix.user"):
-                        self.after(0, lambda: self._on_fail(f"До акаунта «{user or uname}» не знайдено прив'язаної пошти!"))
-                        return
-                    target_user = user or uname
-                    self.active_reset_user = target_user
-                    self.active_reset_email = target_email
-                    ok, code = send_email_verification_code(target_email, target_user, action="reset_password")
-                    self.after(0, lambda: self._on_code_sent(target_email))
-
-                threading.Thread(target=forgot_send_worker, daemon=True).start()
-                return
-
-            # Step 2 of Forgot Password: Confirm OTP & set new password
-            code = self.code_entry.get().strip()
-            new_p = self.new_pwd_entry.get().strip()
-            if not code or len(code) < 4:
-                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#ff7a85")
-                return
-            if not new_p or len(new_p) < 4:
-                self.msg_lbl.configure(text="Новий пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
-                return
-
-            self.action_btn.configure(state="disabled", text="Оновлення паролю...")
-            def forgot_confirm_worker():
-                ok_code, msg_c = verify_email_code(self.active_reset_email, self.active_reset_user, code, action="reset_password")
-                if not ok_code:
-                    self.after(0, lambda: self._on_fail(msg_c))
-                    return
-
-                ok_upd, msg_u = update_user_password(self.active_reset_user, new_p)
-                if ok_upd:
-                    def on_reset_done():
-                        messagebox.showinfo("LUNARIX", f"Пароль для «{self.active_reset_user}» успішно оновлено!\nТепер увійдіть з новим паролем.", parent=self)
-                        self.mode = "login"
-                        self._toggle_mode()
-                        self.username_entry.delete(0, "end")
-                        self.username_entry.insert(0, self.active_reset_user)
-                        self.pwd_entry.delete(0, "end")
-                        self.pwd_entry.insert(0, new_p)
-                        self.msg_lbl.configure(text="Пароль змінено! Натисніть «Увійти»", text_color="#3ddc97")
-                    self.after(0, on_reset_done)
-                else:
-                    self.after(0, lambda: self._on_fail(str(msg_u)))
-
-            threading.Thread(target=forgot_confirm_worker, daemon=True).start()
+        if self.action_btn.cget("state") == "disabled":
             return
-
-        # ─── 2. REGISTER MODE ────────────────────────────────────────────────
-        if self.mode == "register":
-            pwd = self.pwd_entry.get().strip()
-            if not uname or len(uname) < 3:
-                self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#ff7a85")
-                return
-            if not pwd or len(pwd) < 4:
-                self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
-                return
-
-            email = self.email_entry.get().strip()
-            if not email or "@" not in email or "." not in email:
-                self.msg_lbl.configure(text="Введіть коректну електронну пошту!", text_color="#ff7a85")
-                return
-
-            # Step 1: Send verification code
-            if not self.code_sent:
-                self.action_btn.configure(state="disabled", text="Перевірка HWID та надсилання коду...")
-                self.msg_lbl.configure(text="")
-
-                def send_worker():
-                    hwid = get_hwid()
-                    count = get_hwid_registered_count(hwid)
-                    if count >= 3:
-                        self.after(0, lambda: self._on_fail("На цей комп'ютер (HWID) вже зареєстровано максимум 3 акаунти!"))
-                        return
-
-                    ok, code = send_email_verification_code(email, uname, action="register")
-                    self.after(0, lambda: self._on_code_sent(email))
-
-                threading.Thread(target=send_worker, daemon=True).start()
-                return
-
-            # Step 2: Confirm registration with code
-            code = self.code_entry.get().strip()
-            if not code or len(code) < 4:
-                self.msg_lbl.configure(text="Введіть 6-значний код підтвердження з пошти!", text_color="#ff7a85")
-                return
-
-            self.action_btn.configure(state="disabled", text="Реєстрація...")
-            def reg_worker():
-                ok, res = register_with_email_and_hwid(uname, email, pwd, code)
-                if ok:
-                    if self.remember_cb.get():
-                        save_auth(uname, password=pwd)
-                    alts = load_alts()
-                    if uname not in alts:
-                        alts.append(uname)
-                        save_alts(alts)
-                    self.after(0, lambda: self.on_success(uname))
-                else:
-                    self.after(0, lambda: self._on_fail(str(res)))
-
-            threading.Thread(target=reg_worker, daemon=True).start()
+        email, password = self.email_entry.get().strip(), self.pwd_entry.get()
+        username = self.username_entry.get().strip()
+        register = self.mode == "register"
+        remember = bool(self.remember_cb.get())
+        if "@" not in email or not password:
+            self.msg_lbl.configure(text="Введіть email і пароль.")
             return
-
-        # ─── 3. LOGIN MODE ───────────────────────────────────────────────────
-        pwd = self.pwd_entry.get().strip()
-        if not uname or len(uname) < 3:
-            self.msg_lbl.configure(text="Нікнейм має містити щонайменше 3 символи!", text_color="#ff7a85")
+        if register and (len(password) < 6 or not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username)):
+            self.msg_lbl.configure(text="Нікнейм: 3–16 латинських літер, цифр чи _. Пароль: від 6 символів.")
             return
-        if not pwd or len(pwd) < 4:
-            self.msg_lbl.configure(text="Пароль має містити щонайменше 4 символи!", text_color="#ff7a85")
-            return
-
-        self.action_btn.configure(state="disabled", text="Перевірка...")
+        self.action_btn.configure(state="disabled", text="ПЕРЕВІРКА…")
+        self.switch_btn.configure(state="disabled")
         self.msg_lbl.configure(text="")
 
-        def login_worker():
-            success, res = sign_in_nickname(uname, pwd)
-            if success:
-                if self.remember_cb.get():
-                    save_auth(uname, password=pwd)
-                alts = load_alts()
-                if uname not in alts:
-                    alts.append(uname)
-                    save_alts(alts)
-                self.after(0, lambda: self.on_success(uname))
+        def worker():
+            ok, result = (supabase_sign_up(email, password, username) if register
+                          else supabase_sign_in(email, password))
+            self.after(0, lambda: finish(ok, result))
+
+        def finish(ok, result):
+            if not self.winfo_exists():
+                return
+            self.action_btn.configure(state="normal", text="ЗАРЕЄСТРУВАТИСЬ" if register else "УВІЙТИ")
+            self.switch_btn.configure(state="normal")
+            if not ok:
+                self.msg_lbl.configure(text=str(result))
+            elif isinstance(result, dict) and result.get("access_token") and result.get("refresh_token") and (result.get("user") or {}).get("id"):
+                clear_session()
+                self.pwd_entry.delete(0, "end")
+                self.on_success(result, remember)
+            elif register:
+                self._toggle_mode()
+                self.pwd_entry.delete(0, "end")
+                self.msg_lbl.configure(text="Перевірте пошту: підтвердьте email, потім увійдіть.", text_color=ACCENT_BLUE)
             else:
-                self.after(0, lambda: self._on_fail(str(res)))
-
-        threading.Thread(target=login_worker, daemon=True).start()
-
-    def _on_fail(self, error_msg):
-        if self.mode == "forgot":
-            btn_text = "ПІДТВЕРДИТИ ТА ЗМІНИТИ ПАРОЛЬ" if self.code_sent else "ОТРИМАТИ КОД НА ПОШТУ"
-        elif self.mode == "register":
-            btn_text = "ПІДТВЕРДИТИ КОД ТА ЗАРЕЄСТРУВАТИСЯ" if self.code_sent else "ОТРИМАТИ КОД З ПОШТИ"
-        else:
-            btn_text = "УВІЙТИ"
-        self.action_btn.configure(state="normal", text=btn_text)
-        self.msg_lbl.configure(text=f"Помилка: {error_msg}", text_color="#ff7a85")
+                self.msg_lbl.configure(text="Сесію не отримано. Повторіть вхід.")
+        threading.Thread(target=worker, daemon=True).start()
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Main Launcher App
-# ══════════════════════════════════════════════════════════════════════════
 class LunarixLauncherApp(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -1419,9 +997,12 @@ class LunarixLauncherApp(ctk.CTk):
         self.lang = self.config_data.get("lang", "uk")
         self.is_busy = False
 
-        # Supabase session state (Nickname-based)
+        # Supabase Auth and server-verified entitlement
         self.auth_user = None
         self.is_authenticated = False
+        self.account = None
+        self._subscription_checking = False
+        self._subscription_cards = []
 
         # Modrinth pagination state
         self.mr_page = 0
@@ -1480,6 +1061,7 @@ class LunarixLauncherApp(ctk.CTk):
 
         # Check authentication on launch (Server verification + Standalone Login window)
         self._check_initial_auth()
+        self.after(60000, self._subscription_tick)
 
         # Check for launcher self-update in background
         threading.Thread(target=self._check_launcher_update_bg, daemon=True).start()
@@ -1557,6 +1139,11 @@ class LunarixLauncherApp(ctk.CTk):
         self._update_modal.place(relx=0.5, rely=0.5, anchor="center")
 
     def _execute_client_update(self, update_info, progress_cb):
+        if self.is_busy or getattr(self, "download_busy", False):
+            return
+        self._check_subscription(on_active=lambda: self._execute_client_update_checked(update_info, progress_cb))
+
+    def _execute_client_update_checked(self, update_info, progress_cb):
         def _worker():
             try:
                 g_dir = self.config_data.get("game_dir", "")
@@ -1580,37 +1167,8 @@ class LunarixLauncherApp(ctk.CTk):
                 self.after(0, _show_err)
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _start_presence_heartbeat(self):
-        if hasattr(self, '_presence_started') and self._presence_started:
-            return
-        self._presence_started = True
-
-        def loop():
-            while getattr(self, '_presence_started', False):
-                try:
-                    curr_u = self.auth_user.get("username") if self.auth_user else self.alt_switcher.get_username()
-                    if curr_u:
-                        if getattr(self, 'game_proc', None) is not None and self.game_proc.poll() is None:
-                            update_player_presence(username=curr_u, status="in_game", activity="У грі", server="")
-                        elif not self.is_busy:
-                            update_player_presence(username=curr_u, status="online", activity="У лаунчері", server="")
-                except Exception:
-                    pass
-                for _ in range(40):
-                    if not getattr(self, '_presence_started', False):
-                        break
-                    time.sleep(1)
-
-        threading.Thread(target=loop, daemon=True).start()
-
     def _on_close(self):
         self._presence_started = False
-        try:
-            curr_u = self.auth_user.get("username") if self.auth_user else self.alt_switcher.get_username()
-            if curr_u:
-                update_player_presence(username=curr_u, status="offline", activity="Офлайн", server="")
-        except Exception:
-            pass
         self._video_running = False
         if hasattr(self, '_video_cap') and self._video_cap:
             try:
@@ -1810,103 +1368,143 @@ class LunarixLauncherApp(ctk.CTk):
     #  Supabase Auth Modal & Protection (Pure Nickname)
     # ──────────────────────────────────────────────────────────────────────────
     def _check_initial_auth(self):
-        saved = load_auth()
-        if not saved or not saved.get("username"):
-            self.is_authenticated = False
+        saved = load_cached_session()
+        if saved:
+            self.account = AccountSession(saved, remember=True)
             self.auth_user = None
+            self.is_authenticated = False
+            self.deiconify()
+            self._check_subscription(force_refresh=True)
+        else:
             self._show_auth_modal()
-            return
-
-        uname = saved.get("username")
-        pwd_hash = saved.get("password_hash")
-
-        def check_server():
-            valid, info = verify_account_valid(uname, pwd_hash)
-            if valid:
-                def on_valid():
-                    self.auth_user = saved
-                    self.is_authenticated = True
-                    self._apply_authenticated_user()
-                    self._refresh_game_state()
-                    self._refresh_profile_view()
-                    self._start_presence_heartbeat()
-                    self.deiconify()  # Відображаємо вікно лаунчера
-                self.after(0, on_valid)
-            else:
-                def on_invalid():
-                    clear_auth()
-                    self.auth_user = None
-                    self.is_authenticated = False
-                    err_msg = str(info)
-                    self._show_auth_modal(initial_error=err_msg)
-                self.after(0, on_invalid)
-
-        threading.Thread(target=check_server, daemon=True).start()
 
     def _show_auth_modal(self, initial_error=None):
-        if hasattr(self, '_auth_modal') and self._auth_modal and self._auth_modal.winfo_exists():
-            try:
-                self._auth_modal.lift()
-                self._auth_modal.focus_force()
-            except Exception:
-                pass
+        if getattr(self, "_auth_modal", None) and self._auth_modal.winfo_exists():
+            self._auth_modal.lift()
             return
-        self.withdraw()  # Лаунчер схований, тільки вікно логіну
-        self._auth_modal = SupabaseAuthModal(self, on_success=self._on_auth_success, initial_error=initial_error)
+        self.withdraw()
+        self._auth_modal = SupabaseAuthModal(self, self._on_auth_success, initial_error)
 
-    def _on_auth_success(self, username):
-        saved = load_auth() or {"username": username}
-        self.auth_user = saved
+    def _on_auth_success(self, session, remember=True):
+        self.account = AccountSession(session, remember)
+        self.auth_user = self.account.user
         self.is_authenticated = True
-        if hasattr(self, '_auth_modal') and self._auth_modal:
-            try:
-                self._auth_modal.destroy()
-            except Exception:
-                pass
+        if getattr(self, "_auth_modal", None):
+            self._auth_modal.destroy()
             self._auth_modal = None
+        username = self.auth_user["username"]
+        self.alt_switcher.set_username(username)
+        self.config_data["username"] = username
+        save_config(self.config_data)
+        self._apply_authenticated_user()
+        self._refresh_profile_view()
+        self.deiconify()
+        self._check_subscription()
 
-        if username:
-            self.alt_switcher.set_username(username)
-            self.config_data["username"] = username
-            if not (self.config_data.get("display_name") or "").strip():
-                self.config_data["display_name"] = username
-            save_config(self.config_data)
+    def _apply_authenticated_user(self):
+        self.user_session_lbl.configure(text=(self.auth_user or {}).get("username", "Гість"),
+                                         text_color=TEXT_WHITE if self.is_authenticated else TEXT_MUTED)
+        self.btn_auth_logout.configure(
+            text="Вийти" if self.account else "Увійти в акаунт",
+            fg_color=BG_RAISED if self.account else ACCENT_BLUE,
+            hover_color=BG_HOVER if self.account else ACCENT_BLUE_HOVER,
+            text_color=TEXT_WHITE if self.account else ACCENT_INK)
+        self.user_dot.configure(text_color="#3ddc97" if self.is_authenticated else "#ffb547")
 
+    def _on_logout(self):
+        account = self.account
+        self.account = None
+        self._subscription_checking = False
+        self._presence_started = False
+        if account:
+            token = account.logout()
+            threading.Thread(target=lambda: revoke_session(token), daemon=True).start()
+        else:
+            clear_session()
+        self.auth_user = None
+        self.is_authenticated = False
         self._apply_authenticated_user()
         self._refresh_game_state()
         self._refresh_profile_view()
-        self._start_presence_heartbeat()
-        self.deiconify()  # Відкриваємо лаунчер
-        messagebox.showinfo("LUNARIX", f"Успішний вхід! Вітаємо, {username}!")
-
-    def _apply_authenticated_user(self):
-        if self.auth_user:
-            uname = self.auth_user.get("username", "Player")
-            self.user_session_lbl.configure(text=uname, text_color="#ecf0f6")
-            self.btn_auth_logout.configure(text="Вийти", fg_color="#1a1e28", hover_color="#232936", text_color=TEXT_WHITE)
-            if hasattr(self, 'user_dot'):
-                self.user_dot.configure(text_color="#3ddc97")
-        else:
-            self.user_session_lbl.configure(text="Гість", text_color=TEXT_MUTED)
-            self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, text_color=ACCENT_INK)
-            if hasattr(self, 'user_dot'):
-                self.user_dot.configure(text_color="#ffb547")
-
-    def _on_logout(self):
-        clear_auth()
-        self.auth_user = None
-        self.is_authenticated = False
-        self.user_session_lbl.configure(text="Гість", text_color=TEXT_MUTED)
-        self.btn_auth_logout.configure(text="Увійти в акаунт", fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, text_color=ACCENT_INK)
-        if hasattr(self, 'user_dot'):
-            self.user_dot.configure(text_color="#ffb547")
-        self._refresh_game_state()
-        self.withdraw()  # Лаунчер ховається, відкривається тільки вікно логіну
         self._show_auth_modal()
 
-    # ──────────────────────────────────────────────────────────────────────────
-    #  Layout: Sidebar + Main Content (Glassmorphic)
-    # ──────────────────────────────────────────────────────────────────────────
+    def _open_subscription_site(self):
+        webbrowser.open(SITE_URL)
+
+    def _has_subscription(self):
+        return (self.is_authenticated and self.account is not None
+                and not self.account.error and subscription_active(self.account.subscription))
+
+    def _check_subscription(self, on_active=None, force_refresh=False):
+        if self._subscription_checking:
+            return
+        if not self.account:
+            self._show_auth_modal()
+            return
+        account = self.account
+        self._subscription_checking = True
+        account.subscription = None
+        self._refresh_game_state()
+
+        def worker():
+            active = account.check(force_refresh=force_refresh)
+            self.after(0, lambda: finished(active))
+
+        def finished(active):
+            if account is not self.account:
+                return
+            self._subscription_checking = False
+            if account.session.get("user"):
+                self.is_authenticated = True
+                self.auth_user = account.user
+            self._apply_authenticated_user()
+            self._refresh_game_state()
+            self._refresh_profile_view()
+            if active and on_active:
+                on_active()
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _subscription_tick(self):
+        if self.account and not self.is_busy and not getattr(self, "download_busy", False):
+            self._check_subscription()
+        self.after(60000, self._subscription_tick)
+
+    def _init_subscription_card(self, parent):
+        card = ctk.CTkFrame(parent, fg_color=BG_GLASS_CARD, corner_radius=18)
+        title = ctk.CTkLabel(card, text="Підписки немає", text_color=TEXT_WHITE,
+                             font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT))
+        title.pack(anchor="w", padx=24, pady=(20, 6))
+        detail = ctk.CTkLabel(card, text="", text_color=TEXT_MUTED, wraplength=620,
+                              justify="left", font=ui_font(size=13))
+        detail.pack(anchor="w", padx=24, pady=(0, 16))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(anchor="w", padx=24, pady=(0, 22))
+        ctk.CTkButton(row, text="Купити підписку", height=40, corner_radius=10,
+                      fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER,
+                      text_color=ACCENT_INK, command=self._open_subscription_site).pack(side="left", padx=(0, 10))
+        retry = ctk.CTkButton(row, text="Повторити", height=40, corner_radius=10,
+                               fg_color=BG_RAISED, hover_color=BG_HOVER, text_color=TEXT_WHITE,
+                               command=self._check_subscription)
+        retry.pack(side="left")
+        self._subscription_cards.append((card, title, detail, retry))
+        return card
+
+    def _refresh_subscription_ui(self):
+        checking = self._subscription_checking
+        error = self.account.error if self.account else ""
+        title = "Перевіряємо підписку…" if checking else ("Перевірка недоступна" if error else "Підписки немає")
+        detail = ("Зачекайте. Запуск і завантаження закриті до перевірки." if checking
+                  else error or "Активуйте ключ у кабінеті на сайті або оберіть підписку.\nПісля активації натисніть «Повторити». Оплата скоро.")
+        for _, label, message, retry in self._subscription_cards:
+            label.configure(text=title)
+            message.configure(text=detail)
+            retry.configure(state="disabled" if checking else "normal")
+        if hasattr(self, "profile_subscription_lbl"):
+            self.profile_subscription_lbl.configure(
+                text="Перевіряємо підписку…" if checking else
+                ("Перевірка недоступна · Повторіть на головній" if error
+                 else subscription_label(self.account.subscription if self.account else None)))
+
     def _build_layout(self):
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
@@ -2015,7 +1613,7 @@ class LunarixLauncherApp(ctk.CTk):
             corner_radius=8,
             border_width=0,
             border_color="#1e3254",
-            command=lambda: self._on_logout() if self.is_authenticated else self._show_auth_modal()
+            command=lambda: self._on_logout() if self.account else self._show_auth_modal()
         )
         self.btn_auth_logout.pack(fill="x", padx=12, pady=(0, 12))
 
@@ -2219,6 +1817,7 @@ class LunarixLauncherApp(ctk.CTk):
                 except Exception:
                     pass
         self.progress_bar = _ProgressShim()
+        self.home_subscription_card = self._init_subscription_card(self.home_frame)
 
     def _on_hero_resize(self, event=None):
         try:
@@ -2254,21 +1853,25 @@ class LunarixLauncherApp(ctk.CTk):
     def _init_download_view(self):
         """2.2's standalone JAR installers, using the shared Night Arena UI."""
         self.download_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
+        self.download_content = ctk.CTkFrame(self.download_frame, fg_color="transparent")
+        self.download_content.pack(fill="both", expand=True)
+        self.download_subscription_card = self._init_subscription_card(self.download_frame)
+
         self.download_busy = False
         self.download_title_lbl = ctk.CTkLabel(
-            self.download_frame, text=self.tr("tab_download").upper(),
+            self.download_content, text=self.tr("tab_download").upper(),
             font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT),
             text_color=TEXT_WHITE
         )
         self.download_title_lbl.pack(anchor="w", pady=(0, 4))
         ctk.CTkLabel(
-            self.download_frame,
+            self.download_content,
             text="Lunarix для вашого Minecraft · 1.21.11",
             font=ui_font(size=13), text_color=TEXT_MUTED
         ).pack(anchor="w", pady=(0, 22))
 
         path_card = ctk.CTkFrame(
-            self.download_frame, fg_color=BG_GLASS_CARD,
+            self.download_content, fg_color=BG_GLASS_CARD,
             corner_radius=16, border_width=0
         )
         path_card.pack(fill="x", pady=(0, 16))
@@ -2295,7 +1898,7 @@ class LunarixLauncherApp(ctk.CTk):
         )
         self.download_browse_btn.pack(side="right")
 
-        variants = ctk.CTkFrame(self.download_frame, fg_color="transparent")
+        variants = ctk.CTkFrame(self.download_content, fg_color="transparent")
         variants.pack(fill="x", pady=(0, 16))
         variants.grid_columnconfigure((0, 1), weight=1, uniform="download_variant")
 
@@ -2338,7 +1941,7 @@ class LunarixLauncherApp(ctk.CTk):
         )
 
         status_card = ctk.CTkFrame(
-            self.download_frame, fg_color=BG_GLASS_CARD,
+            self.download_content, fg_color=BG_GLASS_CARD,
             corner_radius=16, border_width=0
         )
         status_card.pack(fill="x")
@@ -2375,6 +1978,11 @@ class LunarixLauncherApp(ctk.CTk):
             widget.configure(state=state)
 
     def _start_mod_download(self, is_laby):
+        if self.is_busy or getattr(self, "download_busy", False):
+            return
+        self._check_subscription(on_active=lambda: self._start_mod_download_checked(is_laby))
+
+    def _start_mod_download_checked(self, is_laby):
         """Preserve 2.2's release assets and destinations; never launch the game."""
         if self.download_busy:
             return
@@ -5045,49 +4653,17 @@ class LunarixLauncherApp(ctk.CTk):
         )
         self.profile_see_cb.pack(anchor="w", padx=16, pady=(4, 12))
 
-        # ── ACCOUNT ADMIN & SECURITY CARD ────────────────────────────────────
-        sec_card = ctk.CTkFrame(
-            scroll, fg_color="#12151c",
-            corner_radius=18, border_width=0, border_color="#232936"
-        )
-        sec_card.pack(fill="x", pady=6)
-
-        ctk.CTkLabel(
-            sec_card, text="Керування системним акаунтом",
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            text_color="#ecf0f6"
-        ).pack(anchor="w", padx=16, pady=(12, 4))
-
-        self.profile_rename_status_lbl = ctk.CTkLabel(
-            sec_card, text="",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#6fe3ff", wraplength=600, justify="left"
-        )
-        self.profile_rename_status_lbl.pack(anchor="w", padx=16, pady=(0, 6))
-
-        admin_btns_row = ctk.CTkFrame(sec_card, fg_color="transparent")
-        admin_btns_row.pack(fill="x", padx=16, pady=(0, 14))
-
-        ctk.CTkButton(
-            admin_btns_row, text="🔑 Змінити пароль",
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#1a1e28", hover_color="#232936", corner_radius=10, height=36,
-            command=self._show_change_password_modal
-        ).pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            admin_btns_row, text="📝 Запросити зміну юзернейма в адміна",
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#1a1e28", hover_color="#232936", corner_radius=10, height=36,
-            command=self._show_rename_request_modal
-        ).pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            admin_btns_row, text="🗑️ Видалити акаунт (код з пошти)",
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color="#2a1218", hover_color="#c93a40", text_color="#ff7a85", corner_radius=10, height=36,
-            command=self._start_account_deletion_flow
-        ).pack(side="left")
+        subscription_card = ctk.CTkFrame(scroll, fg_color=BG_GLASS_CARD, corner_radius=18)
+        subscription_card.pack(fill="x", pady=6)
+        ctk.CTkLabel(subscription_card, text="ПІДПИСКА LUNARIX", text_color=TEXT_MUTED,
+                     font=ui_font(size=12, weight="bold")).pack(anchor="w", padx=20, pady=(16, 0))
+        self.profile_subscription_lbl = ctk.CTkLabel(
+            subscription_card, text="Перевіряємо підписку…", text_color=ACCENT_BLUE,
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=28, weight=DISPLAY_WEIGHT))
+        self.profile_subscription_lbl.pack(anchor="w", padx=20, pady=(2, 8))
+        ctk.CTkButton(subscription_card, text="Кабінет і ключі на сайті", height=36,
+                      fg_color=BG_RAISED, hover_color=BG_HOVER, text_color=TEXT_WHITE,
+                      command=self._open_subscription_site).pack(anchor="w", padx=20, pady=(0, 16))
 
         ctk.CTkButton(
             scroll, text=self.tr("profile_save"),
@@ -5098,160 +4674,6 @@ class LunarixLauncherApp(ctk.CTk):
         , text_color=ACCENT_INK).pack(fill="x", pady=(10, 14))
 
         self._refresh_profile_view()
-
-    def _show_change_password_modal(self):
-        curr_user = (self.auth_user or {}).get("username") or self.config_data.get("username")
-        if not curr_user or curr_user == "Player":
-            messagebox.showwarning("LUNARIX", "Для зміни паролю необхідно спочатку увійти в акаунт!")
-            return
-
-        popup = ctk.CTkToplevel(self)
-        popup.title("Зміна паролю акаунта")
-        popup.geometry("380x300")
-        popup.configure(fg_color="#0c0f14")
-        popup.attributes("-topmost", True)
-        popup.resizable(False, False)
-
-        self.update_idletasks()
-        px = self.winfo_x() + (self.winfo_width() - 380) // 2
-        py = self.winfo_y() + (self.winfo_height() - 300) // 2
-        popup.geometry(f"+{px}+{py}")
-
-        ctk.CTkLabel(popup, text="ЗМІНА ПАРОЛЮ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#dfe5ee").pack(pady=(16, 2))
-        ctk.CTkLabel(popup, text=f"Акаунт: {curr_user}\n(Введіть новий пароль для збереження)", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 12))
-
-        f = ctk.CTkFrame(popup, fg_color="transparent")
-        f.pack(fill="x", padx=24)
-
-        ctk.CTkLabel(f, text="Новий пароль (від 4 символів)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        p1_row = ctk.CTkFrame(f, fg_color="transparent")
-        p1_row.pack(fill="x", pady=(0, 8))
-        p1 = ctk.CTkEntry(p1_row, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Введіть новий пароль", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
-        p1.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
-        eye_btn1 = ctk.CTkButton(p1_row, text="👁", width=34, height=34, fg_color="#1a1e28", hover_color="#232936", corner_radius=8,
-                                 command=lambda: p1.configure(show="" if p1.cget("show") == "•" else "•"))
-        eye_btn1.pack(side="right")
-
-        ctk.CTkLabel(f, text="Повторіть новий пароль", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        p2 = ctk.CTkEntry(f, height=34, show="•", font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Повторіть новий пароль", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
-        p2.pack(fill="x", pady=(0, 14))
-
-        def _do_change():
-            v1 = p1.get().strip()
-            v2 = p2.get().strip()
-            if len(v1) < 4:
-                messagebox.showwarning("Помилка", "Пароль має містити щонайменше 4 символи!", parent=popup)
-                return
-            if v1 != v2:
-                messagebox.showwarning("Помилка", "Паролі не збігаються!", parent=popup)
-                return
-            ok, msg = update_user_password(curr_user, v1)
-            if ok:
-                messagebox.showinfo("LUNARIX", f"Пароль акаунту «{curr_user}» успішно оновлено!", parent=popup)
-                popup.destroy()
-            else:
-                messagebox.showerror("Помилка", str(msg), parent=popup)
-
-        ctk.CTkButton(popup, text="ЗБЕРЕГТИ ПАРОЛЬ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_do_change, text_color=ACCENT_INK).pack(fill="x", padx=24)
-
-    def _show_rename_request_modal(self):
-        curr_user = (self.auth_user or {}).get("username") or self.config_data.get("username")
-        if not curr_user or curr_user == "Player":
-            messagebox.showwarning("LUNARIX", "Для запиту зміни юзернейма необхідно спочатку увійти в акаунт!")
-            return
-
-        popup = ctk.CTkToplevel(self)
-        popup.title("Запит на зміну юзернейма")
-        popup.geometry("420x280")
-        popup.configure(fg_color="#0c0f14")
-        popup.attributes("-topmost", True)
-        popup.resizable(False, False)
-
-        self.update_idletasks()
-        px = self.winfo_x() + (self.winfo_width() - 420) // 2
-        py = self.winfo_y() + (self.winfo_height() - 280) // 2
-        popup.geometry(f"+{px}+{py}")
-
-        ctk.CTkLabel(popup, text="ЗАПИТ НА ЗМІНУ ЮЗЕРНЕЙМА", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#dfe5ee").pack(pady=(16, 2))
-        ctk.CTkLabel(popup, text=f"Поточний нікнейм акаунта: {curr_user}\n(Адміністратор розгляне та підтвердить запит)", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 12))
-
-        f = ctk.CTkFrame(popup, fg_color="transparent")
-        f.pack(fill="x", padx=24)
-
-        ctk.CTkLabel(f, text="Бажаний новий юзернейм", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        new_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Новий нікнейм (від 3 символів)", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
-        new_entry.pack(fill="x", pady=(0, 8))
-
-        ctk.CTkLabel(f, text="Причина зміни (для адміна)", font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold")).pack(anchor="w", pady=(0, 2))
-        reason_entry = ctk.CTkEntry(f, height=34, font=ctk.CTkFont(family="Segoe UI", size=12), placeholder_text="Чому бажаєте змінити нікнейм", corner_radius=10, fg_color="#0c0f14", border_color="#232936")
-        reason_entry.pack(fill="x", pady=(0, 14))
-
-        def _submit():
-            new_u = new_entry.get().strip()
-            reason = reason_entry.get().strip()
-            if not new_u or len(new_u) < 3:
-                messagebox.showwarning("Помилка", "Введіть новий нікнейм від 3 символів!", parent=popup)
-                return
-            ok, msg = request_username_rename(curr_user, new_u, reason)
-            if ok:
-                messagebox.showinfo("LUNARIX", f"Запит на зміну юзернейма на «{new_u}» надіслано адміністратору!", parent=popup)
-                popup.destroy()
-                self._refresh_profile_view()
-            else:
-                messagebox.showerror("Помилка", str(msg), parent=popup)
-
-        ctk.CTkButton(popup, text="НАДІСЛАТИ ЗАПИТ АДМІНІСТРАТОРУ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, height=36, corner_radius=10, command=_submit, text_color=ACCENT_INK).pack(fill="x", padx=24)
-
-    def _start_account_deletion_flow(self):
-        curr_user = (self.auth_user or {}).get("username")
-        if not curr_user or curr_user == "Player":
-            messagebox.showwarning("LUNARIX", "Ви не увійшли в зареєстрований акаунт!")
-            return
-
-        confirm = messagebox.askyesno(
-            "Видалення акаунта",
-            f"Ви справді бажаєте остаточно видалити акаунт «{curr_user}»?\n\nДля безпеки на вашу прив'язану електронну пошту буде надіслано 6-значний код підтвердження.",
-            icon="warning"
-        )
-        if not confirm:
-            return
-
-        # Trigger code send
-        ok, code = request_account_deletion_code(curr_user)
-
-        popup = ctk.CTkToplevel(self)
-        popup.title("Підтвердження видалення акаунта")
-        popup.geometry("380x240")
-        popup.configure(fg_color="#0c0f14")
-        popup.attributes("-topmost", True)
-        popup.resizable(False, False)
-
-        self.update_idletasks()
-        px = self.winfo_x() + (self.winfo_width() - 380) // 2
-        py = self.winfo_y() + (self.winfo_height() - 240) // 2
-        popup.geometry(f"+{px}+{py}")
-
-        ctk.CTkLabel(popup, text="ПІДТВЕРДЖЕННЯ ВИДАЛЕННЯ", font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#ff7a85").pack(pady=(18, 4))
-        ctk.CTkLabel(popup, text=f"Код підтвердження надіслано на вашу пошту.\nВведіть 6 цифр для остаточного видалення {curr_user}:", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=TEXT_MUTED, justify="center").pack(pady=(0, 14))
-
-        code_entry = ctk.CTkEntry(popup, height=36, font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), placeholder_text="Введіть 6-значний код", corner_radius=10, fg_color="#0c0f14", border_color="#ff7a85")
-        code_entry.pack(fill="x", padx=24, pady=(0, 16))
-        code_entry.focus()
-
-        def _do_del():
-            inp = code_entry.get().strip()
-            if not inp:
-                return
-            del_ok, del_msg = confirm_account_deletion(curr_user, inp)
-            if del_ok:
-                popup.destroy()
-                messagebox.showinfo("LUNARIX", "Акаунт успішно видалено з системи!")
-                self._on_logout()
-            else:
-                messagebox.showerror("Помилка", str(del_msg), parent=popup)
-
-        ctk.CTkButton(popup, text="ОСТАТОЧНО ВИДАЛИТИ АКАУНТ", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), fg_color="#e5484d", hover_color="#c93a40", height=38, corner_radius=10, command=_do_del).pack(fill="x", padx=24)
 
     def _profile_avatar_image(self, path, size=96):
         try:
@@ -5280,7 +4702,7 @@ class LunarixLauncherApp(ctk.CTk):
         self.profile_avatar_lbl.configure(image=self._profile_avatar_img, text="" if self._profile_avatar_img else "—")
 
         account = (self.auth_user or {}).get("username") or cfg.get("username") or "Player"
-        email = get_account_email(account)
+        email = (self.auth_user or {}).get("email", "")
         email_info = f"  ·  ✉ {email}" if email else ""
         self.profile_account_lbl.configure(text=f"{self.tr('profile_account', account=account)}{email_info}")
 
@@ -5293,24 +4715,7 @@ class LunarixLauncherApp(ctk.CTk):
         else:
             self.profile_see_cb.deselect()
 
-        if hasattr(self, 'profile_rename_status_lbl'):
-            def _check_req():
-                try:
-                    acc = (self.auth_user or {}).get("username")
-                    if acc:
-                        req = get_pending_rename_request(acc)
-                        if req:
-                            r_name = req.get("requested_username", "")
-                            self.after(0, lambda: self.profile_rename_status_lbl.configure(
-                                text=f"📌 Активний запит на зміну нікнейма на «{r_name}» (В очікуванні розгляду адміном)"
-                            ))
-                        else:
-                            self.after(0, lambda: self.profile_rename_status_lbl.configure(text=""))
-                    else:
-                        self.after(0, lambda: self.profile_rename_status_lbl.configure(text=""))
-                except Exception:
-                    pass
-            threading.Thread(target=_check_req, daemon=True).start()
+        self._refresh_subscription_ui()
 
     def _profile_pick_avatar(self):
         picked = filedialog.askopenfilename(
@@ -5784,16 +5189,18 @@ class LunarixLauncherApp(ctk.CTk):
         g_dir = self.config_data.get("game_dir", "")
         installed = is_game_installed(g_dir)
 
-        # Protect launch button if not authenticated!
-        if not self.is_authenticated:
-            self.home_main_btn.configure(
-                state="normal",
-                text="🔒  УВІЙДІТЬ ДЛЯ ЗАПУСКУ",
-                fg_color="#283041",
-                hover_color="#323a4d"
-            , text_color=TEXT_WHITE)
-            self._update_progress(0, "Потрібно увійти в Supabase акаунт")
+        self._refresh_subscription_ui()
+        if not self._has_subscription():
+            self.hero_card.pack_forget()
+            self.home_subscription_card.pack(fill="x", pady=(0, 16))
+            self.download_content.pack_forget()
+            self.download_subscription_card.pack(fill="x", pady=(14, 0))
+            self.home_main_btn.configure(state="disabled", text="Підписки немає")
             return
+        self.home_subscription_card.pack_forget()
+        self.hero_card.pack(fill="both", expand=True)
+        self.download_subscription_card.pack_forget()
+        self.download_content.pack(fill="both", expand=True)
 
         if installed:
             if not self.is_busy:
@@ -6180,6 +5587,11 @@ class LunarixLauncherApp(ctk.CTk):
             self._start_launch_flow()
 
     def _start_download_flow(self):
+        if self.is_busy or getattr(self, "download_busy", False):
+            return
+        self._check_subscription(on_active=lambda: self._start_download_flow_checked())
+
+    def _start_download_flow_checked(self):
         self.is_busy = True
         self.home_main_btn.configure(state="disabled", text=self.tr("btn_downloading"))
 
@@ -6200,6 +5612,11 @@ class LunarixLauncherApp(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _start_client_update_flow(self):
+        if self.is_busy or getattr(self, "download_busy", False):
+            return
+        self._check_subscription(on_active=lambda: self._start_client_update_flow_checked())
+
+    def _start_client_update_flow_checked(self):
         self.is_busy = True
         self.home_main_btn.configure(state="disabled", text=self.tr("btn_downloading"))
 
@@ -6222,6 +5639,11 @@ class LunarixLauncherApp(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _start_launch_flow(self):
+        if self.is_busy or getattr(self, "download_busy", False):
+            return
+        self._check_subscription(on_active=lambda: self._start_launch_flow_checked())
+
+    def _start_launch_flow_checked(self):
         self.is_busy = True
         self.home_main_btn.configure(state="disabled", text=self.tr("btn_launching"))
 

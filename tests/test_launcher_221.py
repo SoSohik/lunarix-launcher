@@ -58,7 +58,7 @@ class DownloadTests(unittest.TestCase):
         return response
 
     def start(self, laby=False):
-        launcher.LunarixLauncherApp._start_mod_download(self.app, laby)
+        launcher.LunarixLauncherApp._start_mod_download_checked(self.app, laby)
 
     def assert_unlocked(self):
         self.assertFalse(self.app.download_busy)
@@ -232,10 +232,10 @@ class VersionAndNavigationTests(unittest.TestCase):
     def test_deferred_failure_callbacks_keep_their_exception(self):
         for method, operation in (
             ("_execute_launcher_update", "apply_launcher_update"),
-            ("_execute_client_update", "install_or_update_game"),
-            ("_start_download_flow", "install_or_update_game"),
-            ("_start_client_update_flow", "install_or_update_game"),
-            ("_start_launch_flow", "launch_minecraft"),
+            ("_execute_client_update_checked", "install_or_update_game"),
+            ("_start_download_flow_checked", "install_or_update_game"),
+            ("_start_client_update_flow_checked", "install_or_update_game"),
+            ("_start_launch_flow_checked", "launch_minecraft"),
         ):
             with self.subTest(method=method):
                 callbacks, messages = [], []
@@ -256,7 +256,7 @@ class VersionAndNavigationTests(unittest.TestCase):
                     # Run outside the except block, just as Tk's event loop does.
                     for callback in callbacks:
                         callback()
-                if method == "_start_launch_flow":
+                if method == "_start_launch_flow_checked":
                     self.assertTrue(any("deferred fixture" in text for text in messages))
                 else:
                     self.assertIn("deferred fixture", error.call_args.args[1])
