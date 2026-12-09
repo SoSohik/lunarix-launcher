@@ -15,12 +15,22 @@
   const scalar = (value, fallback = "—") =>
     ["string", "number"].includes(typeof value) ? String(value).slice(0, 256) : fallback;
   const locked = () => !state.bridge || Boolean(state.busy) || state.running;
-  const entitled = () => Boolean(state.account && state.subscription?.active === true);
+  const banned = () => Boolean(state.account?.ban);
+  const entitled = () => Boolean(state.account && !banned() && state.subscription?.active === true);
+  // Shared ban contract: banned_until NULL = forever.
+  function banText() {
+    const ban = state.account?.ban;
+    if (!ban) return "";
+    const date = ban.until ? new Date(ban.until) : null;
+    const until = ban.forever || !date || Number.isNaN(date.getTime()) ? "назавжди" : `до ${date.toLocaleString("uk-UA", { dateStyle: "medium", timeStyle: "short" })}`;
+    return `Ваш акаунт заблоковано, зверніться в підтримку. ${ban.reason ? `Причина: ${scalar(ban.reason, "")}. ` : ""}Блокування ${until}.`;
+  }
 
   // Only curated UI messages reach alerts; backend errors can contain URLs/tokens.
   function safeError(error) {
     const value = typeof error === "string" ? error : String(error?.message || "");
     if (/cancel|скасован/i.test(value)) return "Операцію скасовано.";
+    if (/заблоковано/i.test(value)) return banText() || "Ваш акаунт заблоковано, зверніться в підтримку.";
     if (/акаунт\s+уже\s+існує|(?:user|account|email).*already.*(?:registered|exists)|already.*registered|user_already_exists|email_exists|duplicate.*email/i.test(value)) return "акаунт уже існує";
     if (/invalid.login|invalid.credentials|invalid password|невірн/i.test(value)) return "Перевір пошту й пароль та спробуй ще раз.";
     if (/email.*confirm|confirm.*email/i.test(value)) return "Підтвердь електронну пошту й повтори вхід.";
@@ -101,9 +111,9 @@
     $("play-button").disabled = disabled || !active || !state.clientKnown || state.dirty;
     $("update-client").hidden = !state.clientKnown || !state.client.installed;
     $("update-client").disabled = disabled || !active || state.dirty;
-    text("launch-hint", state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
-    text("access-title", !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
-    text("access-description", !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
+    text("launch-hint", banned() ? banText() : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
+    text("access-title", banned() ? "Акаунт заблоковано" : !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
+    text("access-description", banned() ? banText() : !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
     text("access-action", state.account ? "Переглянути підписку →" : "Перейти до акаунта →");
     $("cancel-install").hidden = !state.installing;
     $("cancel-install").disabled = !state.installing || state.cancelRequested;
@@ -117,10 +127,10 @@
       text("account-email", scalar(state.account.email));
       text("account-id", `ID: ${scalar(state.account.id)}`);
     }
-    text("subscription-title", active ? "Доступ відкрито" : state.subscription ? "Підписка неактивна" : "Доступ не підтверджено");
+    text("subscription-title", banned() ? "Акаунт заблоковано" : active ? "Доступ відкрито" : state.subscription ? "Підписка неактивна" : "Доступ не підтверджено");
     text("subscription-badge", active ? "Активна" : "Немає доступу");
     $("subscription-badge").classList.toggle("good", active);
-    text("subscription-description", active ? "Можеш встановлювати й запускати Lunarix. Доступ перевіряється перед кожною дією." : "Онови стан після оформлення або продовження підписки.");
+    text("subscription-description", banned() ? banText() : active ? "Можеш встановлювати й запускати Lunarix. Доступ перевіряється перед кожною дією." : "Онови стан після оформлення або продовження підписки.");
     const lifetime = active && String(state.subscription?.plan || "").trim().toLowerCase() === "lifetime";
     text("subscription-plan", lifetime ? "Назавжди" : scalar(state.subscription?.plan));
     text("subscription-days", lifetime ? "∞" : Number.isFinite(state.subscription?.days_left) ? Math.max(0, state.subscription.days_left) : "—");
@@ -195,6 +205,7 @@
     render();
     if (state.account) state.subscription = await invoke("my_subscription");
     render();
+    if (banned()) notify(banText());
   }
   function setMode(mode) {
     if (!["login", "signup", "recover"].includes(mode)) return;

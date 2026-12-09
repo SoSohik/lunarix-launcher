@@ -38,6 +38,62 @@ pub struct AccountView {
     pub email: String,
     pub id: String,
     pub subscription: Option<Value>,
+    /// Active ban from `public.my_active_ban()`; display + play gate.
+    #[serde(default)]
+    pub ban: Option<BanInfo>,
+}
+
+/// Shared ban contract (lunarix-admin): `banned_until = NULL` means forever.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BanInfo {
+    pub reason: String,
+    pub until: Option<String>,
+    pub forever: bool,
+}
+
+pub const BAN_MESSAGE: &str = "Ваш акаунт заблоковано, зверніться в підтримку.";
+
+/// Accepts a row object, a one-row array (setof) or null/empty (not banned).
+/// Expired rows (`banned_until` in the past) are not a ban.
+pub fn parse_ban(data: &Value, now: DateTime<Utc>) -> Option<BanInfo> {
+    let row = match data {
+        Value::Array(rows) => rows.iter().find(|r| r.is_object())?,
+        Value::Object(_) => data,
+        _ => return None,
+    };
+    if row.get("user_id").is_none()
+        && row.get("reason").is_none()
+        && row.get("banned_until").is_none()
+    {
+        return None;
+    }
+    let until = match row.get("banned_until") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let parsed = DateTime::parse_from_rfc3339(text)
+                .map(|d| d.to_utc())
+                .or_else(|_| {
+                    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f%#z")
+                        .map(|d| d.and_utc())
+                });
+            match parsed {
+                Ok(date) if date <= now => return None,
+                _ => Some(text.clone()),
+            }
+        }
+        Some(_) => None,
+    };
+    Some(BanInfo {
+        reason: row
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .take(500)
+            .collect(),
+        forever: until.is_none(),
+        until,
+    })
 }
 
 /// `account` is present only if Supabase immediately issued a session.
@@ -85,6 +141,7 @@ struct State {
     session: Option<Session>,
     remember: bool,
     subscription: Option<Value>,
+    ban: Option<BanInfo>,
 }
 
 impl State {
@@ -105,6 +162,7 @@ impl State {
             email: user.email.clone(),
             id: user.id.clone(),
             subscription: self.subscription.clone(),
+            ban: self.ban.clone(),
         })
     }
 }
@@ -124,6 +182,8 @@ pub struct AuthManager {
     anon_key: String,
     site_url: String,
     state: Mutex<State>,
+    /// Ask `my_active_ban()` after sign-in/restore/refresh and before play.
+    ban_check: bool,
 }
 
 struct RequestError {
@@ -159,6 +219,7 @@ impl AuthManager {
             anon_key: SUPABASE_ANON_KEY.into(),
             site_url: std::env::var("SITE_URL").unwrap_or_else(|_| DEFAULT_SITE_URL.into()),
             state: Mutex::new(State::default()),
+            ban_check: true,
         }
     }
 
@@ -193,6 +254,7 @@ impl AuthManager {
         self.persist(&mut state)?;
         // Signing in does not require buying a subscription or an available DB.
         self.check_locked(&mut state, false).await.ok();
+        self.ban_locked(&mut state).await;
         // A rotated token could not be saved during the RPC retry.
         self.persist(&mut state)?;
         state.view()
@@ -317,6 +379,7 @@ impl AuthManager {
         // Rotation is durable even if the subsequent RPC fails or is cancelled.
         self.persist(&mut state)?;
         self.check_locked(&mut state, true).await.ok();
+        self.ban_locked(&mut state).await;
         self.persist(&mut state)?;
         state.view().map(Some)
     }
@@ -326,6 +389,7 @@ impl AuthManager {
         let mut state = self.state.lock().await;
         self.rotate_locked(&mut state).await?;
         self.check_locked(&mut state, true).await.ok();
+        self.ban_locked(&mut state).await;
         self.persist(&mut state)?;
         state.view()
     }
@@ -341,6 +405,10 @@ impl AuthManager {
     pub async fn require_active(&self) -> Result<()> {
         let mut state = self.state.lock().await;
         let data = self.check_locked(&mut state, false).await?;
+        self.ban_locked(&mut state).await;
+        if state.ban.is_some() {
+            return Err(anyhow!(BAN_MESSAGE));
+        }
         if !subscription_active(&data) {
             return Err(anyhow!("Потрібна активна підписка."));
         }
@@ -370,6 +438,7 @@ impl AuthManager {
         let mut state = self.state.lock().await;
         let session = state.session.take();
         state.subscription = None;
+        state.ban = None;
         state.remember = false;
         let local_result = clear_cache(&self.session_path);
         let revoke_result = if let Some(session) = session {
@@ -387,6 +456,26 @@ impl AuthManager {
         };
         local_result?;
         revoke_result
+    }
+
+    /// Fail open while the RPC is not live (404/missing function) or on a
+    /// transport error: the subscription gate still fails closed. A ban row
+    /// blocks play until a later check returns none.
+    async fn ban_locked(&self, state: &mut State) {
+        if !self.ban_check {
+            return;
+        }
+        let Some(token) = state.session.as_ref().map(|s| s.access_token.clone()) else {
+            state.ban = None;
+            return;
+        };
+        match self
+            .request("/rest/v1/rpc/my_active_ban", &json!({}), Some(&token), None)
+            .await
+        {
+            Ok(data) => state.ban = parse_ban(&data, Utc::now()),
+            Err(_) => state.ban = None,
+        }
     }
 
     fn persist(&self, state: &mut State) -> Result<()> {
@@ -806,6 +895,7 @@ mod tests {
             manager.base_url = self.url.clone();
             manager.anon_key = "fixture-anon".into();
             manager.site_url = "https://fixture.invalid/recover?source=launcher".into();
+            manager.ban_check = false;
             manager
         }
         async fn finish(self) -> Vec<Captured> {
@@ -815,6 +905,78 @@ mod tests {
                 .unwrap();
             self.requests.lock().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn ban_rows_parse_forever_temporary_expired_and_empty() {
+        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        let forever = parse_ban(
+            &json!({"user_id":"u","reason":"cheats","banned_until":null}),
+            now,
+        )
+        .unwrap();
+        assert!(forever.forever && forever.until.is_none() && forever.reason == "cheats");
+        let temp = parse_ban(
+            &json!([{"user_id":"u","reason":"spam","banned_until":"2030-02-01T00:00:00+00:00"}]),
+            now,
+        )
+        .unwrap();
+        assert!(!temp.forever && temp.until.as_deref() == Some("2030-02-01T00:00:00+00:00"));
+        assert!(parse_ban(
+            &json!({"user_id":"u","reason":"old","banned_until":"2029-12-31T00:00:00Z"}),
+            now
+        )
+        .is_none());
+        assert!(parse_ban(&json!([]), now).is_none());
+        assert!(parse_ban(&Value::Null, now).is_none());
+        assert!(parse_ban(&json!({}), now).is_none());
+    }
+
+    #[tokio::test]
+    async fn ban_blocks_play_and_missing_rpc_fails_open() {
+        let dir = std::env::temp_dir().join(format!("lunarix-ban-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = MockServer::start(vec![
+            Reply::ok("/auth/v1/token?grant_type=password", session("a1", "r1")),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+            Reply::ok(
+                "/rest/v1/rpc/my_active_ban",
+                json!([{"user_id":"u","reason":"cheats","banned_until":null}]),
+            ),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+            Reply::ok(
+                "/rest/v1/rpc/my_active_ban",
+                json!({"user_id":"u","reason":"cheats","banned_until":null}),
+            ),
+            Reply::ok("/rest/v1/rpc/my_subscription", active()),
+            Reply::error(
+                "/rest/v1/rpc/my_active_ban",
+                404,
+                json!({"code":"PGRST202"}),
+            ),
+        ])
+        .await;
+        let mut manager = server.manager(dir.join("auth_session.json"));
+        manager.ban_check = true;
+        let view = manager
+            .login("a@b.c".into(), "secret1".into(), false)
+            .await
+            .unwrap();
+        assert!(view.ban.as_ref().unwrap().forever);
+        assert_eq!(
+            manager.require_active().await.unwrap_err().to_string(),
+            BAN_MESSAGE
+        );
+        // RPC not live yet: fail open, the subscription still decides.
+        manager.require_active().await.unwrap();
+        let requests = server.finish().await;
+        assert!(requests[2]
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer a1"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -946,7 +1108,8 @@ mod tests {
         assert_eq!(account.username, "Nightfox");
         assert!(subscription_active(account.subscription.as_ref().unwrap()));
         let public = serde_json::to_value(&account).unwrap();
-        assert_eq!(public.as_object().unwrap().len(), 4);
+        // username, email, id, subscription, ban — never tokens.
+        assert_eq!(public.as_object().unwrap().len(), 5);
         assert!(!public.to_string().contains("fixture-access"));
         assert!(!public.to_string().contains("fixture-refresh"));
         assert!(!public.to_string().contains("password"));
