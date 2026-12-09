@@ -730,14 +730,29 @@ pub fn build_launch_plan(
         "-Dminecraft.launcher.brand=lunarix".to_owned(),
         "-Dminecraft.launcher.version=1.0.0".to_owned(),
         format!("-Dlunarix.username={username}"),
-        format!("-Dlunarix.displayName={username}"),
-        "-Dlunarix.avatar=".to_owned(),
+        format!(
+            "-Dlunarix.displayName={}",
+            crate::profile::display_name(settings)
+        ),
+        format!(
+            "-Dlunarix.avatar={}",
+            if settings.avatar_path.is_empty() {
+                String::new()
+            } else {
+                game.join("lunarix/profile/avatar.png")
+                    .display()
+                    .to_string()
+            }
+        ),
         format!(
             "-Dlunarix.profile={}",
             game.join("lunarix/profile").display()
         ),
-        "-Dlunarix.shareCosmetics=true".to_owned(),
-        "-Dlunarix.seeOtherCosmetics=true".to_owned(),
+        format!("-Dlunarix.shareCosmetics={}", settings.share_cosmetics),
+        format!(
+            "-Dlunarix.seeOtherCosmetics={}",
+            settings.see_other_cosmetics
+        ),
         "-DFabricMcEmu= net.minecraft.client.main.Main ".to_owned(),
         "-Dfile.encoding=UTF-8".to_owned(),
         "-Dstdout.encoding=UTF-8".to_owned(),

@@ -13,6 +13,15 @@ pub struct Settings {
     pub jvm_args: String,
     pub width: u32,
     pub height: u32,
+    /// Profile tab (Python `core/profile.py`): label + cosmetics flags.
+    pub display_name: String,
+    /// Relative to the data dir (`profile/avatar.png`) or empty.
+    pub avatar_path: String,
+    pub share_cosmetics: bool,
+    pub see_other_cosmetics: bool,
+    /// UI language: `uk`, `en` or `ru` (Python `core/i18n.py`).
+    pub lang: String,
+    pub animated_background: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +35,12 @@ impl Default for Settings {
             jvm_args: "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M".into(),
             width: 1280,
             height: 720,
+            display_name: String::new(),
+            avatar_path: String::new(),
+            share_cosmetics: true,
+            see_other_cosmetics: true,
+            lang: "uk".into(),
+            animated_background: false,
         }
     }
 }
@@ -95,6 +110,17 @@ pub fn validate(settings: &Settings) -> Result<()> {
     {
         bail!("Некоректні JVM аргументи: перевірте лапки")
     }
+    if settings.display_name.chars().count() > 24
+        || settings.display_name.chars().any(char::is_control)
+    {
+        bail!("Відображуване ім'я має бути до 24 символів")
+    }
+    if !["uk", "en", "ru"].contains(&settings.lang.as_str()) {
+        bail!("Невідома мова інтерфейсу")
+    }
+    if !settings.avatar_path.is_empty() && settings.avatar_path != crate::profile::AVATAR_RELATIVE {
+        bail!("Некоректний шлях до аватара")
+    }
     Ok(())
 }
 
@@ -150,6 +176,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     result.context("Не вдалося зберегти налаштування")
+}
+
+/// Same-directory atomic replace of a finished `.part` file.
+pub fn atomic_replace(source: &Path, target: &Path) -> Result<()> {
+    replace_file(source, target).context("Не вдалося замінити файл")
 }
 
 fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {

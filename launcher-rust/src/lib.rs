@@ -1,7 +1,12 @@
 pub mod auth;
+pub mod catalog;
+mod commands;
 pub mod config;
 pub mod downloader;
 pub mod launcher;
+pub mod local_configs;
+pub mod profile;
+pub mod social;
 mod utilities;
 
 use auth::{AccountView, AuthManager, SignupResult};
@@ -18,6 +23,8 @@ use tauri::{Emitter, Manager, State};
 struct AppState {
     client: reqwest::Client,
     auth: AuthManager,
+    social: Arc<social::Social>,
+    catalog: catalog::Catalog,
     settings: Mutex<config::Settings>,
     data_dir: PathBuf,
     operation: AtomicU8,
@@ -195,14 +202,24 @@ async fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         );
     }
     config::validate(&settings).map_err(error)?;
+    if let Err(err) = profile::export(&state.data_dir, &settings) {
+        let _ = app.emit(
+            "launcher-log",
+            format!("[!] Профіль не експортовано для гри: {err}"),
+        );
+    }
     let logs = app.clone();
     let log = Arc::new(move |line: String| {
         let _ = logs.emit("launcher-log", line);
     });
+    let presence = commands::start_presence(&state, state.auth.signed_in_username().await.ok());
     let _ = app.emit("game-state", GameState { running: true });
     let result = launcher::launch(settings, log, state.cancelled.clone())
         .await
         .map_err(error);
+    if let Some(flag) = presence {
+        flag.store(false, Ordering::Release);
+    }
     let _ = app.emit("game-state", GameState { running: false });
     result
 }
@@ -225,7 +242,7 @@ fn save_settings(state: State<'_, AppState>, settings: config::Settings) -> Resu
 
 #[tauri::command]
 fn cancel(state: State<'_, AppState>) -> Result<(), String> {
-    if state.operation.load(Ordering::SeqCst) != 1 {
+    if !matches!(state.operation.load(Ordering::SeqCst), 1 | 4) {
         return Err("Немає встановлення для скасування".into());
     }
     state.cancelled.store(true, Ordering::SeqCst);
@@ -335,6 +352,8 @@ pub fn run() {
                     .timeout(std::time::Duration::from_secs(300))
                     .build()?,
                 auth: AuthManager::new(data_dir.join("auth_session.json")),
+                social: Arc::new(social::Social::new()),
+                catalog: catalog::Catalog::new(data_dir.join("cache")),
                 settings: Mutex::new(settings),
                 data_dir,
                 operation: AtomicU8::new(0),
@@ -364,7 +383,50 @@ pub fn run() {
             utilities::download_standalone,
             utilities::open_content_folder,
             utilities::pick_path,
-            utilities::changelog
+            utilities::changelog,
+            commands::get_profile,
+            commands::save_profile,
+            commands::set_avatar,
+            commands::clear_avatar,
+            commands::alts_list,
+            commands::alts_add,
+            commands::alts_remove,
+            commands::alts_select,
+            commands::skin_head,
+            commands::catalog_image,
+            commands::chat_messages,
+            commands::chat_send,
+            commands::cloud_configs,
+            commands::cloud_config_by_code,
+            commands::cloud_config_install,
+            commands::cloud_config_export,
+            commands::cloud_config_publish,
+            commands::local_configs_list,
+            commands::local_config_create,
+            commands::local_config_rename,
+            commands::local_config_delete,
+            commands::local_config_read,
+            commands::local_config_write,
+            commands::open_client_config_folder,
+            commands::friends_data,
+            commands::friend_request_send,
+            commands::friend_request_accept,
+            commands::friend_request_delete,
+            commands::friend_remove,
+            commands::local_friend_add,
+            commands::local_friend_remove,
+            commands::catalog_sources,
+            commands::catalog_search,
+            commands::installed_content,
+            commands::catalog_install,
+            commands::community_packs,
+            commands::community_pack_install,
+            commands::community_pack_publish,
+            commands::launcher_update_check,
+            commands::launcher_update_apply,
+            commands::client_update_check,
+            commands::open_site,
+            commands::clear_data
         ])
         .run(tauri::generate_context!())
         .expect("Не вдалося запустити Lunarix Launcher");

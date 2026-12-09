@@ -19,9 +19,9 @@ use std::{
 use tokio::sync::Mutex;
 
 // Copied mechanically from core/cloud_configs.py; only the public anon role.
-const SUPABASE_URL: &str = "https://bgbglvqfrfswopxukdga.supabase.co";
-const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJnYmdsdnFmcmZzd29weHVrZGdhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2MDEzNjQsImV4cCI6MjExMDE3NzM2NH0.rbIiDPtOzyYtt8ytX2BGJJOX8-Ds1Yy-tEMTvF9SsEk";
-const DEFAULT_SITE_URL: &str = "https://sosohik.github.io/lunarix-site/";
+pub(crate) const SUPABASE_URL: &str = "https://bgbglvqfrfswopxukdga.supabase.co";
+pub(crate) const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJnYmdsdnFmcmZzd29weHVrZGdhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2MDEzNjQsImV4cCI6MjExMDE3NzM2NH0.rbIiDPtOzyYtt8ytX2BGJJOX8-Ds1Yy-tEMTvF9SsEk";
+pub(crate) const DEFAULT_SITE_URL: &str = "https://sosohik.github.io/lunarix-site/";
 const CACHE_SCHEMA: &str = "supabase-auth-v1";
 const RETRY_MESSAGE: &str =
     "Не вдалося перевірити підписку. Перевірте інтернет і натисніть «Повторити».";
@@ -345,6 +345,23 @@ impl AuthManager {
             return Err(anyhow!("Потрібна активна підписка."));
         }
         Ok(())
+    }
+
+    /// The signed-in Supabase nickname (no network, no tokens). Community
+    /// features use it as the author so the UI cannot choose another identity.
+    pub async fn signed_in_username(&self) -> Result<String> {
+        let state = self.state.lock().await;
+        if state.session.is_none() {
+            return Err(anyhow!(
+                "Увійди в акаунт Lunarix, щоб користуватися спільнотою."
+            ));
+        }
+        Ok(state.view()?.username)
+    }
+
+    /// Public site address (cabinet) for the "open site" button.
+    pub fn site_url(&self) -> &str {
+        &self.site_url
     }
 
     /// Always clears memory/disk before attempting best-effort local revocation.

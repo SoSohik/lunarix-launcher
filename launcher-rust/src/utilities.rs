@@ -63,17 +63,73 @@ pub(crate) async fn open_content_folder(
     tokio::fs::create_dir_all(&path)
         .await
         .map_err(|_| "Не вдалося створити папку")?;
+    open_path(&path)
+}
+
+fn opener() -> tokio::process::Command {
     #[cfg(windows)]
-    let mut command = tokio::process::Command::new("explorer.exe");
+    let command = tokio::process::Command::new("explorer.exe");
     #[cfg(target_os = "macos")]
-    let mut command = tokio::process::Command::new("open");
+    let command = tokio::process::Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = tokio::process::Command::new("xdg-open");
+    let command = tokio::process::Command::new("xdg-open");
     command
+}
+
+/// Open a launcher-chosen folder (never a UI-supplied path).
+pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
+    opener()
         .arg(path)
         .spawn()
         .map_err(|_| "Не вдалося відкрити папку")?;
     Ok(())
+}
+
+/// Open a fixed, validated https URL (the Lunarix site) in the browser.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    opener()
+        .arg(url)
+        .spawn()
+        .map_err(|_| "Не вдалося відкрити сайт")?;
+    Ok(())
+}
+
+/// Native "save as" dialog for exporting a JSON file.
+pub(crate) async fn save_dialog(default_name: &str) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    let output = tokio::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='JSON Config|*.json'; $d.FileName=$env:LUNARIX_FILE; if($d.ShowDialog() -eq 'OK'){[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Console]::Write($d.FileName)}",
+        ])
+        .env("LUNARIX_FILE", default_name)
+        .output()
+        .await;
+    #[cfg(not(windows))]
+    let output = tokio::process::Command::new("zenity")
+        .args(["--file-selection", "--save", "--confirm-overwrite"])
+        .arg(format!("--filename={default_name}"))
+        .output()
+        .await;
+    let output = output.map_err(|_| "Діалог збереження недоступний")?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let path = String::from_utf8(output.stdout).map_err(|_| "Не вдалося прочитати шлях")?;
+    let path = path.trim().trim_start_matches('\u{feff}');
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let mut path = PathBuf::from(path);
+    if path
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("json"))
+    {
+        path.set_extension("json");
+    }
+    Ok(Some(path))
 }
 
 #[tauri::command]

@@ -66,6 +66,7 @@ fn settings(root: &Path) -> Settings {
             .to_owned(),
         width: 1280,
         height: 720,
+        ..Settings::default()
     }
 }
 

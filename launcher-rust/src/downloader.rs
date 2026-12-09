@@ -2735,3 +2735,273 @@ mod standalone_tests {
         }
     }
 }
+
+// ── Update checks (Python `check_launcher_update` / `check_client_update`) ──
+
+/// Python `is_newer_version`: numeric dot parts, `v` prefix ignored.
+pub fn is_newer_version(remote: &str, current: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    };
+    let (r, c) = (parse(remote), parse(current));
+    !r.is_empty() && r > c
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub url: String,
+    pub size: u64,
+    pub sha1: Option<String>,
+    pub sha256: Option<String>,
+}
+
+fn launcher_from(
+    manifest: Option<&Manifest>,
+    release: Option<&Release>,
+    current: &str,
+) -> Option<UpdateInfo> {
+    if let Some(l) = manifest.and_then(|m| m.launcher.as_ref()) {
+        if is_newer_version(&l.version, current) && checked_url(&l.url).is_ok() {
+            return Some(UpdateInfo {
+                version: l.version.clone(),
+                url: l.url.clone(),
+                size: l.size,
+                sha1: l.sha1.clone(),
+                sha256: None,
+            });
+        }
+    }
+    let release = release?;
+    if !is_newer_version(&release.tag_name, current) {
+        return None;
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "Lunarix Launcher.exe" || a.name == "Lunarix.Launcher.exe")?;
+    Some(UpdateInfo {
+        version: release.tag_name.clone(),
+        url: if asset.browser_download_url.is_empty() {
+            asset.url.clone()
+        } else {
+            asset.browser_download_url.clone()
+        },
+        size: asset.size,
+        sha1: None,
+        sha256: asset
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .map(str::to_owned),
+    })
+}
+
+pub async fn check_launcher_update(current: &str) -> Result<Option<UpdateInfo>> {
+    let client = transport()?;
+    let cancel = AtomicBool::new(false);
+    let manifest = manifest_with(&client, &cancel).await.ok();
+    if let Some(info) = launcher_from(manifest.as_ref(), None, current) {
+        return Ok(Some(info));
+    }
+    let release = latest_release(&client, &cancel).await.ok();
+    Ok(launcher_from(None, release.as_ref(), current))
+}
+
+/// Download a launcher update fully in memory, verified by SHA-256 or SHA-1.
+/// An update without any published hash is refused (no unsigned swaps).
+pub async fn download_launcher_update(info: &UpdateInfo) -> Result<Vec<u8>> {
+    ensure!(
+        info.sha256.is_some() || info.sha1.is_some(),
+        "Оновлення без контрольної суми не встановлюється автоматично"
+    );
+    let data = bytes(
+        &transport()?,
+        &info.url,
+        "application/octet-stream",
+        &AtomicBool::new(false),
+    )
+    .await?;
+    ensure!(data.starts_with(b"MZ"), "Файл оновлення не є Windows exe");
+    ensure!(
+        info.size == 0 || data.len() as u64 == info.size,
+        "Розмір оновлення не збігається"
+    );
+    if let Some(expected) = &info.sha256 {
+        ensure!(
+            format!("{:x}", Sha256::digest(&data)).eq_ignore_ascii_case(expected),
+            "Помилка цілісності файлу оновлення (SHA-256)"
+        );
+    }
+    if let Some(expected) = &info.sha1 {
+        ensure!(
+            format!("{:x}", Sha1::digest(&data)).eq_ignore_ascii_case(expected),
+            "Помилка цілісності файлу оновлення (SHA-1 mismatch)"
+        );
+    }
+    Ok(data)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ClientUpdate {
+    pub available: bool,
+    pub version: String,
+    pub filename: String,
+}
+
+fn client_update_from(
+    release: &Release,
+    manifest: Option<&Manifest>,
+    game: &Path,
+) -> Option<ClientUpdate> {
+    let asset = latest_client(release)?;
+    let mods = game.join("mods");
+    let exact = mods.join(&asset.name);
+    let local = if exact.is_file() {
+        Some(exact)
+    } else {
+        std::fs::read_dir(&mods)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .is_some_and(|n| n.starts_with("lunarix-client") && n.ends_with(".jar"))
+            })
+    };
+    let update = |available| ClientUpdate {
+        available,
+        version: release.tag_name.clone(),
+        filename: asset.name.clone(),
+    };
+    let Some(local) = local else {
+        return Some(update(true));
+    };
+    if !local
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&asset.name))
+    {
+        return Some(update(true));
+    }
+    let bytes = std::fs::read(&local).ok()?;
+    if let Some(digest) = asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+    {
+        return Some(update(
+            !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(digest),
+        ));
+    }
+    let sha1 = manifest.and_then(|m| {
+        m.files.iter().find_map(|f| {
+            let base = f
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            (base == asset.name.to_ascii_lowercase())
+                .then(|| f.sha1.clone())
+                .flatten()
+        })
+    });
+    if let Some(expected) = sha1 {
+        return Some(update(
+            !format!("{:x}", Sha1::digest(&bytes)).eq_ignore_ascii_case(&expected),
+        ));
+    }
+    Some(update(asset.size != 0 && bytes.len() as u64 != asset.size))
+}
+
+/// Only for an installed client; never authorizes anything.
+pub async fn check_client_update(game: &Path) -> Result<Option<ClientUpdate>> {
+    if !game.is_dir() {
+        return Ok(None);
+    }
+    let client = transport()?;
+    let cancel = AtomicBool::new(false);
+    let release = latest_release(&client, &cancel).await?;
+    let manifest = manifest_with(&client, &cancel).await.ok();
+    let game = game.to_path_buf();
+    Ok(
+        tokio::task::spawn_blocking(move || client_update_from(&release, manifest.as_ref(), &game))
+            .await?,
+    )
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    fn release(tag: &str, assets: Vec<ReleaseAsset>) -> Release {
+        Release {
+            tag_name: tag.into(),
+            assets,
+        }
+    }
+
+    fn asset(name: &str, size: u64, digest: Option<String>) -> ReleaseAsset {
+        ReleaseAsset {
+            name: name.into(),
+            size,
+            browser_download_url: format!(
+                "https://github.com/SoSohik/lunarix-client/releases/download/v9/{name}"
+            ),
+            url: String::new(),
+            updated_at: "2026-01-01".into(),
+            created_at: String::new(),
+            digest,
+        }
+    }
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert!(is_newer_version("v3.0.1", "3.0.0"));
+        assert!(is_newer_version("3.10", "3.9.9"));
+        assert!(!is_newer_version("v2.2.1", "3.0.0"));
+        assert!(!is_newer_version("garbage", "3.0.0"));
+    }
+
+    #[test]
+    fn python_launcher_releases_never_downgrade_v3() {
+        let old = release("v2.2.1", vec![asset("Lunarix Launcher.exe", 10, None)]);
+        assert!(launcher_from(None, Some(&old), "3.0.0").is_none());
+        let new = release(
+            "v3.1.0",
+            vec![asset(
+                "Lunarix Launcher.exe",
+                10,
+                Some(format!("sha256:{}", "a".repeat(64))),
+            )],
+        );
+        let info = launcher_from(None, Some(&new), "3.0.0").unwrap();
+        assert_eq!(info.sha256.unwrap().len(), 64);
+    }
+
+    #[test]
+    fn client_update_compares_name_and_digest() {
+        let dir = std::env::temp_dir().join(format!("lunarix-upd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let body = b"PKjar".to_vec();
+        let digest = format!("sha256:{:x}", Sha256::digest(&body));
+        let rel = release(
+            "v1.3",
+            vec![asset("Lunarix-Client-1.3.jar", 5, Some(digest))],
+        );
+        assert!(client_update_from(&rel, None, &dir).unwrap().available);
+        std::fs::write(dir.join("mods/Lunarix-Client-1.2.jar"), &body).unwrap();
+        assert!(client_update_from(&rel, None, &dir).unwrap().available);
+        std::fs::remove_file(dir.join("mods/Lunarix-Client-1.2.jar")).unwrap();
+        std::fs::write(dir.join("mods/Lunarix-Client-1.3.jar"), &body).unwrap();
+        assert!(!client_update_from(&rel, None, &dir).unwrap().available);
+        std::fs::write(dir.join("mods/Lunarix-Client-1.3.jar"), b"PKother").unwrap();
+        assert!(client_update_from(&rel, None, &dir).unwrap().available);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
