@@ -3,7 +3,7 @@
   let api;
   const $ = (id) => document.getElementById(id);
   const extension = {
-    tabs: [{ id: "download", label: "Завантаження" }, { id: "changelog", label: "Історія оновлень" }],
+    tabs: [{ id: "download", label: "Завантаження" }],
     mount(context) {
       api = context;
       const page = document.createElement("section");
@@ -20,12 +20,6 @@
         </div>
         <section class="settings-section"><p id="standalone-status" role="status">Готово до завантаження</p><progress id="standalone-progress" max="100" value="0"></progress><button class="text-button danger" id="standalone-cancel" hidden>Скасувати</button></section>`;
       document.querySelector(".workspace").append(page);
-      const history = document.createElement("section");
-      history.id = "page-changelog";
-      history.className = "page";
-      history.hidden = true;
-      history.innerHTML = `<div class="page-heading"><div><p class="eyebrow">Lunarix Launcher 2.3</p><h1>Історія оновлень</h1></div></div><p class="muted history-context">Архів із Python-лаунчера. Старі записи описують можливості відповідної версії, а не чинні правила акаунта.</p><div id="changelog-list"></div>`;
-      document.querySelector(".workspace").append(history);
       $("download-account").addEventListener("click", () => api.tab("account"));
       $("standalone-browse").addEventListener("click", () => api.operation("folder", async () => {
         const path = await api.invoke("pick_path", { kind: "folder", initial: $("standalone-dir").value });
@@ -39,28 +33,6 @@
       if (id === "download" && !$("standalone-dir").value && api.state.bridge) {
         try { $("standalone-dir").value = (await api.invoke("default_paths")).minecraft; }
         catch { api.notify("Введи повний шлях до Minecraft вручну."); }
-      }
-      if (id === "changelog" && !$("changelog-list").children.length && api.state.bridge) {
-        try {
-          const entries = await api.invoke("changelog");
-          for (const entry of entries) {
-            const card = document.createElement("article");
-            card.className = "settings-section history-entry";
-            const heading = document.createElement("h2");
-            heading.textContent = `${entry.ver} · ${entry.date}`;
-            const tag = document.createElement("p");
-            tag.className = "muted";
-            tag.textContent = entry.tag;
-            const list = document.createElement("ul");
-            for (const item of entry.items) {
-              const row = document.createElement("li");
-              row.textContent = item;
-              list.append(row);
-            }
-            card.append(heading, tag, list);
-            $("changelog-list").append(card);
-          }
-        } catch { api.notify("Не вдалося прочитати історію оновлень."); }
       }
     },
     render() {

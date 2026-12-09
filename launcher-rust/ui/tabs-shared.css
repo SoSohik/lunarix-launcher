@@ -1,26 +1,12 @@
-/* Working surfaces extend the approved Night Arena primitives, not a reskin. */
-.sidebar { padding-top:20px; }
-.nav-caption { margin:20px 0 12px; }
-.sidebar nav { min-height:0; flex:1; overflow-y:auto; scrollbar-width:thin; padding-right:4px; }
-.nav-item { padding:9px 12px; font-size:12px; gap:10px; margin-bottom:2px; min-height:38px; }
-.nav-item svg { width:18px; height:18px; }
-.sidebar-bottom { flex-shrink:0; padding-top:12px; margin-top:0; }
-.rail-note { padding-bottom:10px; }
-.rail-footer { padding-top:12px; }
-.download-variants { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-.download-variants .settings-section { display:flex; flex-direction:column; gap:12px; }
-.download-variants h2 { font-family:"Lunarix Display","Segoe UI",sans-serif; font-size:32px; }
-.download-variants code { font-size:12px; color:var(--muted); overflow-wrap:anywhere; padding-bottom:12px; }
-.download-variants button { margin-top:auto; width:100%; white-space:normal; }
-.download-access p { margin:8px 0 16px; }
-#standalone-progress { margin:16px 0; }
-.history-context { margin-bottom:20px; font-size:12px; }
-.history-entry h2 { margin-bottom:8px; }
-.history-entry li { margin:12px 0; }
-textarea, select { color:var(--text); background:var(--inner); font:inherit; border:0; padding:10px 12px; }
-textarea { width:100%; min-height:120px; resize:vertical; }
-select { max-width:100%; min-height:42px; border-radius:8px; }
-textarea:focus-visible,select:focus-visible { outline:2px solid var(--cyan); outline-offset:3px; }
-.page code,.page textarea { overflow-wrap:anywhere; }
-.page button { max-width:100%; }
-@media(max-height:700px) { .sidebar { padding-top:16px; } .nav-caption { margin-top:16px; } .rail-footer { padding-top:8px; } }
+/* Shared working surfaces on the Candy Orbit primitives. */
+.download-variants{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.download-variants .settings-section{display:flex;flex-direction:column;gap:12px}
+.download-variants h2{font:800 32px/1.05 var(--font-display);letter-spacing:-.03em}
+.download-variants code{padding:8px 12px;border-radius:var(--r-xs);background:var(--bg-2);color:var(--muted);font:13px var(--font-mono);overflow-wrap:anywhere;align-self:flex-start}
+.download-variants button{width:100%;margin-top:auto;white-space:normal}
+.download-access p{margin:8px 0 16px}
+#standalone-progress{margin:16px 0}
+textarea{width:100%;min-height:120px;padding:14px 18px;border:0;border-radius:var(--r-sm);background:var(--bg-2);color:var(--text);resize:vertical}
+select{appearance:none;padding-right:40px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 22px) 52%,calc(100% - 16px) 52%;background-size:6px 6px;background-repeat:no-repeat}
+.page code,.page textarea{overflow-wrap:anywhere}
+.page button{max-width:100%}

@@ -7,6 +7,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>Lunarix Launcher</title>
   <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="tabs-shared.css">
   <link rel="stylesheet" href="tabs-ported.css">
@@ -18,40 +19,23 @@
   <script src="tabs-download.js" defer></script>
   <script src="tabs-system.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="drawer.js" defer></script>
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Бічна панель">
-      <a class="brand" href="#home" aria-label="Lunarix — головна">
-        <img src="assets/icon.png" width="42" height="42" alt="">
-        <span>LUNARIX<small>LAUNCHER</small></span>
-      </a>
-      <div class="nav-caption">Твій простір для гри</div>
-      <nav aria-label="Основна навігація">
-        <button class="nav-item active" data-tab="home" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3V10Zm6 10v-7h6v7"/></svg>Головна
-        </button>
-        <button class="nav-item" data-tab="settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg>Налаштування
-        </button>
-        <button class="nav-item" data-tab="account">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>Акаунт
-        </button>
-      </nav>
-      <div class="sidebar-bottom">
-        <div class="rail-note"><span class="status-dot" id="rail-dot"></span><span id="rail-status">Підключення…</span></div>
-        <button class="profile-shortcut" data-tab="account">
-          <span class="avatar" id="rail-avatar" aria-hidden="true">L</span>
-          <span class="profile-copy"><strong id="rail-name">Гість</strong><small id="rail-account">Увійди в акаунт</small></span>
-          <span aria-hidden="true">›</span>
-        </button>
-        <div class="rail-footer">LUNARIX <span>Night Arena</span></div>
-      </div>
-    </aside>
     <main>
       <header class="topbar">
-        <span id="breadcrumb">Головна</span>
+        <a class="brand" href="#home" aria-label="Lunarix — головна">
+          <svg class="sticker" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="candy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9D8CFF"/><stop offset=".55" stop-color="#FF5FB0"/><stop offset="1" stop-color="#FFB36B"/></linearGradient></defs><path class="sticker-moon" d="M30.5 6.5A18 18 0 1 0 41.5 34 14.5 14.5 0 1 1 30.5 6.5Z"/><path class="sticker-star" d="m37 9 1.6 3.4L42 14l-3.4 1.6L37 19l-1.6-3.4L32 14l3.4-1.6Z"/></svg>
+          <span class="wordmark">lunarix</span>
+        </a>
+        <span class="crumb" id="breadcrumb">Головна</span>
         <span class="top-status" id="global-status" role="status"><span class="status-dot"></span><span id="global-status-text">Завантаження…</span></span>
+        <button class="account-chip" data-tab="account" aria-label="Акаунт">
+          <span class="avatar" id="rail-avatar" aria-hidden="true">L</span>
+          <span class="profile-copy"><strong id="rail-name">Гість</strong><small id="rail-account">Увійди в акаунт</small></span>
+        </button>
+        <button class="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer"><span class="bars" aria-hidden="true"><i></i><i></i><i></i></span><span>Меню</span></button>
       </header>
       <div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="dismiss-notice" aria-label="Закрити повідомлення">×</button></div>
       <div class="workspace">
@@ -60,11 +44,11 @@
           <section class="hero" aria-label="Lunarix">
             <div class="hero-copy">
               <span class="hero-tag"><span class="status-dot"></span>Твій клієнт. Твоя гра.</span>
-              <h2>LUNARIX</h2>
+              <h2 class="hero-word">lunarix</h2>
               <p>Усе для наступної сесії.<br>Нічого зайвого між тобою та грою.</p>
-              <div class="hero-meta"><span id="hero-version">Версія —</span><span>Night Arena</span></div>
+              <div class="hero-meta"><span id="hero-version">Версія —</span><span>Fabric · 1.21.11</span></div>
             </div>
-            <img class="hero-art" src="assets/icon.png" alt="" width="280" height="280">
+            <div class="hero-art" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><svg viewBox="0 0 48 48"><path class="sticker-moon big" d="M30.5 6.5A18 18 0 1 0 41.5 34 14.5 14.5 0 1 1 30.5 6.5Z"/><path class="sticker-star" d="m37 9 1.6 3.4L42 14l-3.4 1.6L37 19l-1.6-3.4L32 14l3.4-1.6Z"/></svg></div>
           </section>
           <div class="home-grid">
             <section class="play-panel" aria-labelledby="client-heading">
@@ -123,7 +107,7 @@
                 <button class="button primary full-width" id="auth-submit" type="submit" data-lock>Увійти</button>
               </form>
             </section>
-            <aside class="account-info"><img src="assets/icon.png" width="96" height="96" alt=""><h2>Один акаунт.<br>Твій Lunarix.</h2><p>Підписка відкриває встановлення та запуск клієнта.</p><div class="info-divider"></div><p class="small">Після входу лаунчер перевірить доступ. Якщо підписка вже є — просто онови її стан.</p></aside>
+            <aside class="account-info"><svg class="sticker big" viewBox="0 0 48 48" aria-hidden="true"><path class="sticker-moon" d="M30.5 6.5A18 18 0 1 0 41.5 34 14.5 14.5 0 1 1 30.5 6.5Z"/><path class="sticker-star" d="m37 9 1.6 3.4L42 14l-3.4 1.6L37 19l-1.6-3.4L32 14l3.4-1.6Z"/></svg><h2>Один акаунт.<br>Твій Lunarix.</h2><p>Підписка відкриває встановлення та запуск клієнта.</p><div class="info-divider"></div><p class="small">Після входу лаунчер перевірить доступ. Якщо підписка вже є — просто онови її стан.</p></aside>
           </div>
           <div id="signed-in" hidden>
             <section class="identity-panel"><span class="avatar large" id="account-avatar">L</span><div><h2 id="account-name"></h2><p class="muted" id="account-email"></p><p class="account-id" id="account-id"></p></div><button class="button" id="logout" data-lock>Вийти</button></section>
@@ -134,5 +118,24 @@
       <footer class="statusbar"><span id="footer-status">Підключення до Lunarix</span><span>Приватно. Локально. Твоя гра.</span></footer>
     </main>
   </div>
+  <div class="scrim" id="drawer-scrim" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div><p class="eyebrow">Lunarix Launcher 2.3</p><h2 id="drawer-title">Меню</h2></div>
+      <button class="drawer-close" type="button" aria-label="Закрити меню">×</button>
+    </div>
+    <nav aria-label="Основна навігація">
+      <button class="nav-item active" data-tab="home" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3V10Zm6 10v-7h6v7"/></svg>Головна
+      </button>
+      <button class="nav-item" data-tab="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg>Налаштування
+      </button>
+      <button class="nav-item" data-tab="account">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>Акаунт
+      </button>
+    </nav>
+    <div class="drawer-foot"><span class="status-dot" id="rail-dot"></span><span id="rail-status">Підключення…</span></div>
+  </aside>
 </body>
 </html>

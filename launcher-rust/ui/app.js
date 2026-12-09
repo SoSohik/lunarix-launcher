@@ -264,7 +264,7 @@
       refreshSettings: async () => { fillSettings(await invoke("get_settings")); render(); } });
     for (const item of extension.tabs || []) tabLabels[item.id] = item.label;
   }
-  const order = ["home", "profile", "alts", "chat", "configs", "localcfg", "resourcepacks", "friends", "mods", "download", "changelog", "logs", "settings", "account"];
+  const order = ["home", "profile", "alts", "chat", "configs", "localcfg", "resourcepacks", "friends", "mods", "download", "logs", "settings", "account"];
   const nav = document.querySelector("nav");
   const icons = {
     profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 8 0 0 1 16 0v2",
@@ -276,7 +276,6 @@
     friends: "M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM1 21v-2a7 7 0 0 1 14 0v2m1-16a4 4 0 0 1 0 8m2 2a6 6 0 0 1 5 6",
     mods: "M9 3h6v5h6v6h-6v7H9v-7H3V8h6V3Z",
     download: "M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4",
-    changelog: "M4 5h16M4 12h16M4 19h16",
     logs: "M4 4h16v16H4V4Zm4 5 3 3-3 3m5 0h4"
   };
   for (const id of order) {

@@ -317,9 +317,3 @@ mod tests {
             .ends_with(r"lunarix client\resourcepacks"));
     }
 }
-
-#[tauri::command]
-pub(crate) fn changelog() -> Result<serde_json::Value, String> {
-    serde_json::from_str(include_str!("../ui/changelog.json"))
-        .map_err(|_| "Не вдалося прочитати історію".into())
-}

@@ -404,7 +404,6 @@ pub fn run() {
             utilities::download_standalone,
             utilities::open_content_folder,
             utilities::pick_path,
-            utilities::changelog,
             commands::get_profile,
             commands::save_profile,
             commands::set_avatar,
