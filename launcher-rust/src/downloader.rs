@@ -112,7 +112,10 @@ fn transport() -> Result<Client> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(180))
+        // No total deadline: client JARs are ~145 MB and a fixed 180 s limit aborted
+        // every attempt below ~6.5 Mbit/s (nothing was ever saved). Instead fail only
+        // when the server goes silent for 60 s between reads.
+        .read_timeout(Duration::from_secs(60))
         .user_agent(USER_AGENT)
         .build()?)
 }
