@@ -434,7 +434,10 @@ mod loadout_tests {
     #[test]
     fn loadout_accepts_string_content_and_missing_row() {
         let rows = json!([{ "content": "{\"CAPE\":1,\"updated_at\":5}" }]);
-        assert_eq!(Value::Object(loadout_from_rows(&rows).unwrap()), json!({ "CAPE": 1 }));
+        assert_eq!(
+            Value::Object(loadout_from_rows(&rows).unwrap()),
+            json!({ "CAPE": 1 })
+        );
         assert!(loadout_from_rows(&json!([])).is_none());
     }
 }

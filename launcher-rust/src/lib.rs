@@ -297,10 +297,7 @@ async fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
                     );
                 }
                 Err(err) => {
-                    let _ = app.emit(
-                        "launcher-log",
-                        format!("[!] Косметику не записано: {err}"),
-                    );
+                    let _ = app.emit("launcher-log", format!("[!] Косметику не записано: {err}"));
                 }
             },
             Ok(None) => {}
