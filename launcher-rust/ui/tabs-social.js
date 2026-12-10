@@ -1,11 +1,11 @@
 // Global chat and Friends — Python `_init_chat_view` / `_init_friends_view`.
-// The backend signs every write with the logged-in nickname.
+// Friendship writes use the session JWT and a server-verified identity binding.
 (() => {
   "use strict";
   const ui = window.LunarixUI;
   let api;
   const chat = {};
-  const fr = { tab: "cloud", data: null };
+  const fr = { tab: "cloud", data: null, searchEpoch: 0 };
   const signedOut = (page) => {
     const card = ui.el("section", { class: "settings-section signin-card", hidden: true },
       ui.el("h2", { text: "Потрібен вхід в акаунт" }),
@@ -63,112 +63,185 @@
     } catch (error) { api.notify(ui.message(api, error)); }
     finally { chat.sending = false; chat.send.disabled = false; chat.send.textContent = "Надіслати ➤"; }
   }
-  // ── Friends ──
+  // ── Friends: UID-bound RPC; game friends remain a separate local file. ──
+  const socialMessages = {
+    backend_pending: "Сервер друзів ще очікує безпечного підключення. Це не порожній список.",
+    account_unlinked: "Зв’язок профілю ще не підтверджено власником сервера. Однаковий нікнейм не доводить власність.",
+    not_authenticated: "Увійди в акаунт знову.",
+    second_factor_required: "Підтвердь другий фактор входу в акаунті.",
+    already_exists: "Ви вже друзі або заявка вже існує. Список оновлено.",
+    stale_request: "Заявка вже змінилася або недоступна. Список оновлено.",
+    self_request: "Не можна додати себе.",
+    not_found: "Підтверджений профіль не знайдено.",
+    invalid_query: "Введи від 2 до 64 символів нікнейму.",
+    generic: "Не вдалося завантажити або зберегти друзів. Онови список.",
+  };
+  const socialMessage = (error) => socialMessages[String(error?.message || error).replace(/^.*social:/, "")] || socialMessages.generic;
+  const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  function resetFriends() {
+    fr.epoch = (fr.epoch || 0) + 1;
+    fr.data = null; fr.results = null; fr.localData = null; fr.error = null; fr.busy = false; fr.loading = false;
+    fr.searchEpoch++;
+    if (fr.search) fr.search.value = "";
+    if (fr.direct) fr.direct.value = "";
+  }
   function mountFriends() {
     const page = ui.page("friends", "Спільнота та друзі Lunarix", "Друзі", ui.button("↻ Оновити", () => loadFriends(true), "button quiet compact"));
     fr.signin = signedOut(page);
-    fr.search = ui.el("input", { placeholder: "Пошук нікнейму…", autocomplete: "off", "aria-label": "Пошук нікнейму" });
+    fr.search = ui.el("input", { placeholder: "Пошук нікнейму…", maxlength: 64, autocomplete: "off", "aria-label": "Пошук нікнейму" });
+    fr.find = ui.button("Знайти гравця", searchPlayers, "button primary compact");
     fr.direct = ui.el("input", { placeholder: "Нікнейм гравця…", maxlength: 64, autocomplete: "off", "aria-label": "Нікнейм для додавання" });
     fr.action = ui.button("+ Додати за ніком", directAdd, "button primary compact");
-    fr.list = ui.el("div", { class: "item-list" });
-    fr.search.addEventListener("input", renderFriends);
+    fr.list = ui.el("div", { class: "item-list", "aria-live": "polite" });
+    fr.search.addEventListener("input", () => { if (fr.tab === "users") { fr.searchEpoch = (fr.searchEpoch || 0) + 1; fr.results = null; } renderFriends(); });
+    fr.search.addEventListener("keydown", (e) => { if (e.key === "Enter" && fr.tab === "users") { e.preventDefault(); searchPlayers(); } });
     fr.direct.addEventListener("keydown", (e) => { if (e.key === "Enter") directAdd(); });
-    fr.segments = ui.segments([["cloud", "Друзі софту"], ["local", "Ігрові (Minecraft)"], ["requests", "Заявки"], ["users", "Усі користувачі"]], (id) => {
+    fr.segments = ui.segments([["cloud", "Друзі Lunarix"], ["local", "Ігрові (Minecraft)"], ["requests", "Заявки"], ["users", "Знайти гравця"]], (id) => {
       fr.tab = id;
-      fr.direct.placeholder = id === "local" ? "Нікнейм у Minecraft…" : "Нікнейм гравця…";
+      fr.direct.placeholder = id === "local" ? "Нікнейм у Minecraft…" : "Нікнейм спільноти…";
       fr.action.textContent = id === "local" ? "+ Додати в гру" : "+ Додати за ніком";
       renderFriends();
     });
-    fr.body = ui.el("div", {}, fr.segments, ui.el("div", { class: "toolbar" }, fr.search, ui.el("div", { class: "toolbar-end" }, fr.direct, fr.action)), fr.list);
+    fr.body = ui.el("div", {}, fr.segments, ui.el("div", { class: "toolbar" }, fr.search, fr.find,
+      ui.el("div", { class: "toolbar-end" }, fr.direct, fr.action)), fr.list);
     page.append(fr.body);
     fr.segments.select("cloud");
   }
   async function loadFriends(force) {
-    if (!api.state.account || (!force && fr.data)) { renderFriends(); return; }
-    ui.clear(fr.list).append(ui.empty("Завантаження списків друзів…"));
-    try { fr.data = await api.invoke("friends_data"); }
-    catch (error) { fr.data = null; ui.clear(fr.list).append(ui.empty("Не вдалося завантажити друзів.")); api.notify(ui.message(api, error)); return; }
-    renderFriends();
+    if (!api.state.account || fr.loading || fr.busy || (!force && fr.data)) { renderFriends(); return; }
+    const epoch = fr.epoch || 0;
+    fr.loading = true; fr.error = null; renderFriends();
+    // Local friends remain usable when the cloud RPC is pending/unlinked.
+    const local = api.invoke("local_friends_data").then((d) => { if (epoch === (fr.epoch || 0)) fr.localData = d; }).catch(() => {});
+    try {
+      const data = await api.invoke("friends_data");
+      if (epoch !== (fr.epoch || 0)) return;
+      fr.data = data;
+    } catch (error) {
+      if (epoch !== (fr.epoch || 0)) return;
+      fr.data = null; fr.results = null; fr.error = socialMessage(error);
+    } finally {
+      await local;
+      if (epoch === (fr.epoch || 0)) { fr.loading = false; renderFriends(); }
+    }
   }
-  const presenceOf = (name) => fr.data?.presence?.[String(name).toLowerCase()] || { is_online: false, text: "Офлайн" };
-  const dot = (p) => ui.el("span", { class: `presence${p.is_online ? " online" : ""}${p.in_game ? " in-game" : ""}`, "aria-hidden": "true" });
+  async function searchPlayers() {
+    if (fr.busy || fr.loading || !fr.data?.linked) return;
+    const query = fr.search.value.trim();
+    if (query.length < 2 || query.length > 64) { api.notify(socialMessages.invalid_query); return; }
+    const epoch = fr.epoch || 0, searchEpoch = ++fr.searchEpoch;
+    fr.busy = true; fr.error = null; fr.results = null; renderFriends();
+    try {
+      const players = await api.invoke("friends_search", { query });
+      if (epoch === (fr.epoch || 0) && searchEpoch === fr.searchEpoch) fr.results = players;
+    } catch (error) {
+      if (epoch === (fr.epoch || 0)) {
+        fr.error = socialMessage(error);
+        if (/social:(second_factor_required|not_authenticated|account_unlinked)/.test(String(error))) fr.data = null;
+      }
+    } finally { if (epoch === (fr.epoch || 0)) { fr.busy = false; renderFriends(); } }
+  }
   const act = (fn, done) => async () => {
-    try { const msg = await fn(); if (done) api.notify(typeof done === "function" ? done(msg) : done, true); await loadFriends(true); }
-    catch (error) { api.notify(ui.message(api, error)); }
+    if (fr.busy || fr.loading) return;
+    const epoch = fr.epoch || 0;
+    fr.busy = true; fr.error = null; renderFriends();
+    try {
+      const msg = await fn();
+      if (epoch === (fr.epoch || 0) && done) api.notify(typeof done === "function" ? done(msg) : done, true);
+    } catch (error) {
+      if (epoch === (fr.epoch || 0)) api.notify(socialMessage(error));
+    } finally {
+      if (epoch === (fr.epoch || 0)) { fr.busy = false; await loadFriends(true); }
+    }
   };
   function personRow(name, status, ...buttons) {
-    const p = presenceOf(name);
     return ui.card(ui.head(api, name, 36), ui.el("div", { class: "grow" },
-      ui.el("div", { class: "name-row" }, dot(p), ui.el("strong", { text: name })),
-      ui.el("p", { class: "muted small", text: status ?? `Статус: ${p.text}` })), ui.el("div", { class: "row-actions" }, ...buttons));
+      ui.el("strong", { text: name }), ui.el("p", { class: "muted small", text: status || "Статус недоступний" })),
+    ui.el("div", { class: "row-actions" }, ...buttons));
+  }
+  function actionButton(label, fn, primary = false) {
+    const button = ui.button(label, fn, `button ${primary ? "primary" : "quiet"} compact`);
+    button.disabled = !!(fr.busy || fr.loading);
+    return button;
+  }
+  function removeFriend(r) {
+    return async () => {
+      const epoch = fr.epoch || 0;
+      if (await ui.confirm("Видалення з друзів", `Видалити «${r.user}» з друзів Lunarix?`, "Видалити") && epoch === (fr.epoch || 0)) {
+        await act(() => api.invoke("friend_remove", { id: r.id }), "Дружбу розірвано")();
+      }
+    };
   }
   function renderFriends() {
     if (!fr.list) return;
     ui.clear(fr.list);
-    const d = fr.data;
-    if (!d) return;
-    const q = fr.search.value.trim().toLowerCase();
+    const d = fr.data, q = fr.search.value.trim().toLowerCase();
     const match = (n) => String(n).toLowerCase().includes(q);
-    const local = (d.local || []).map((n) => n.toLowerCase());
+    const locked = !!(fr.busy || fr.loading);
+    fr.action.disabled = locked || (fr.tab !== "local" && !d?.linked);
+    fr.find.hidden = fr.tab !== "users";
+    fr.find.disabled = locked || !d?.linked || q.length < 2;
+    fr.list.setAttribute("aria-busy", String(locked));
     const header = (text) => fr.list.append(ui.el("h2", { class: "list-heading", text }));
+    if (fr.tab === "local") {
+      const local = fr.localData;
+      header("Ігрові друзі Minecraft (friends.json) — лише цей пристрій");
+      if (!local) { fr.list.append(ui.empty("Не вдалося прочитати локальний список. Онови його.")); return; }
+      fr.list.append(ui.el("p", { class: "muted small", text: `Файл: ${local.local_file || ""}` }));
+      for (const name of (local.local || []).filter(match)) fr.list.append(personRow(name, "Локальний ігровий список",
+        actionButton("Видалити з гри", act(() => api.invoke("local_friend_remove", { name })))));
+      if (!(local.local || []).filter(match).length) fr.list.append(ui.empty("Список ігрових друзів порожній."));
+      return;
+    }
+    if (fr.loading) { fr.list.append(ui.empty("Завантаження друзів…")); return; }
+    if (fr.error) fr.list.append(ui.el("p", { class: "muted", role: "alert", text: fr.error }));
+    if (!d) return;
+    if (!d.linked) { fr.list.append(ui.empty(socialMessages.account_unlinked)); return; }
+    fr.list.append(ui.el("p", { class: "muted small", text: `Підтверджений профіль: @${d.me}` }));
+    if (d.truncated) fr.list.append(ui.empty("Показано перші 200 зв’язків; список може бути неповним."));
     if (fr.tab === "cloud") {
-      const list = (d.friends || []).filter(match);
+      const list = (d.friends || []).filter((r) => match(r.user));
       header(`Друзі акаунту Lunarix — ${(d.friends || []).length}`);
-      if (!list.length) fr.list.append(ui.empty(q ? "Нічого не знайдено." : "У вас ще немає друзів. Додайте їх у вкладці «Усі користувачі»."));
-      for (const name of list) {
-        const inGame = local.includes(name.toLowerCase());
-        fr.list.append(personRow(name, `Статус: ${presenceOf(name).text}${inGame ? " · є у friends.json" : ""}`,
-          inGame ? null : ui.button("+ В гру", act(() => api.invoke("local_friend_add", { name }), `Друга «${name}» додано до ігрового файлу friends.json!`)),
-          ui.button("Видалити", async () => { if (await ui.confirm("Видалення з друзів", `Ви впевнені, що бажаєте видалити «${name}» з друзів софту?`, "Видалити")) act(() => api.invoke("friend_remove", { name }), "Дружбу розірвано")(); }, "button quiet compact")));
-      }
-    } else if (fr.tab === "local") {
-      const list = (d.local || []).filter(match);
-      header(`Ігрові друзі Minecraft (friends.json) — ${(d.local || []).length}`);
-      fr.list.append(ui.el("p", { class: "muted small", text: `Файл: ${d.local_file || ""}` }));
-      if (!list.length) fr.list.append(ui.empty("Список ігрових друзів порожній."));
-      for (const name of list) {
-        fr.list.append(personRow(name, undefined,
-          ui.button("Видалити з гри", async () => { if (await ui.confirm("Видалення з гри", `Видалити нікнейм «${name}» з ігрового файлу friends.json?`, "Видалити")) act(() => api.invoke("local_friend_remove", { name }))(); }, "button quiet compact")));
-      }
+      if (!list.length) fr.list.append(ui.empty(q ? "Нічого не знайдено." : "Поки немає друзів. Знайди гравця та надішли заявку."));
+      for (const r of list) fr.list.append(personRow(r.user, "Друг Lunarix · статус недоступний", actionButton("Видалити", removeFriend(r))));
     } else if (fr.tab === "requests") {
-      const incoming = (d.incoming || []).filter((r) => match(r.user));
-      const outgoing = (d.outgoing || []).filter((r) => match(r.user));
-      header(`Вхідні заявки у друзі (${(d.incoming || []).length})`);
-      if (!incoming.length) fr.list.append(ui.empty("Немає нових вхідних заявок."));
-      for (const r of incoming) fr.list.append(personRow(r.user, "Хоче додати вас у друзі Lunarix",
-        ui.button("✓ Прийняти", act(() => api.invoke("friend_request_accept", { id: r.id }), `${r.user} тепер ваш друг!`), "button primary compact"),
-        ui.button("✕ Відхилити", act(() => api.invoke("friend_request_delete", { id: r.id })), "button quiet compact")));
+      header(`Вхідні заявки (${(d.incoming || []).length})`);
+      if (!(d.incoming || []).length) fr.list.append(ui.empty("Немає нових вхідних заявок."));
+      for (const r of (d.incoming || []).filter((r) => match(r.user))) fr.list.append(personRow(r.user, "Хоче додати тебе у друзі",
+        actionButton("Прийняти", act(() => api.invoke("friend_request_accept", { id: r.id }), "Заявку прийнято"), true),
+        actionButton("Відхилити", act(() => api.invoke("friend_request_delete", { id: r.id })))));
       header(`Надіслані заявки (${(d.outgoing || []).length})`);
-      if (!outgoing.length) fr.list.append(ui.empty("Немає очікуючих надісланих заявок."));
-      for (const r of outgoing) fr.list.append(personRow(r.user, "Заявку надіслано · Очікує підтвердження",
-        ui.button("Скасувати", act(() => api.invoke("friend_request_delete", { id: r.id })), "button quiet compact")));
+      if (!(d.outgoing || []).length) fr.list.append(ui.empty("Немає надісланих заявок."));
+      for (const r of (d.outgoing || []).filter((r) => match(r.user))) fr.list.append(personRow(r.user, "Очікує відповіді",
+        actionButton("Скасувати", act(() => api.invoke("friend_request_delete", { id: r.id })))));
     } else {
-      const me = String(d.me || "").toLowerCase();
-      const others = (d.users || []).filter((u) => u.toLowerCase() !== me);
-      const list = others.filter(match);
-      header(`Усі зареєстровані користувачі Lunarix (${others.length})`);
-      if (!list.length) fr.list.append(ui.empty("Користувачів не знайдено."));
-      const friends = (d.friends || []).map((n) => n.toLowerCase());
-      for (const name of list.slice(0, 200)) {
-        const key = name.toLowerCase();
-        const inc = (d.incoming || []).find((r) => r.user.toLowerCase() === key);
-        const out = (d.outgoing || []).find((r) => r.user.toLowerCase() === key);
-        let buttons;
-        if (friends.includes(key)) buttons = [ui.el("span", { class: "badge good", text: "✓ У друзях" }), ui.button("Видалити", act(() => api.invoke("friend_remove", { name }), "Дружбу розірвано"), "button quiet compact")];
-        else if (inc) buttons = [ui.button("✓ Прийняти заявку", act(() => api.invoke("friend_request_accept", { id: inc.id }), `${name} тепер ваш друг!`), "button primary compact")];
-        else if (out) buttons = [ui.el("span", { class: "badge", text: "⏳ Запит надіслано" }), ui.button("Скасувати", act(() => api.invoke("friend_request_delete", { id: out.id })), "button quiet compact")];
-        else buttons = [ui.button("+ Додати в друзі", act(() => api.invoke("friend_request_send", { target: name }), `Заявку надіслано гравцю ${name}!`), "button primary compact")];
-        fr.list.append(personRow(name, undefined, ...buttons));
+      header("Знайти гравця");
+      fr.list.append(ui.el("p", { class: "muted small", text: "Від 2 символів, до 20 підтверджених профілів. Без пошти та приватних даних." }));
+      if (fr.results?.length === 0) fr.list.append(ui.empty("Гравців не знайдено."));
+      for (const player of fr.results || []) {
+        const name = player.username;
+        const friend = (d.friends || []).find((r) => same(r.user, name));
+        const incoming = (d.incoming || []).find((r) => same(r.user, name));
+        const outgoing = (d.outgoing || []).find((r) => same(r.user, name));
+        const actions = friend ? [actionButton("Видалити", removeFriend(friend))]
+          : incoming ? [actionButton("Прийняти", act(() => api.invoke("friend_request_accept", { id: incoming.id })), true)]
+            : outgoing ? [ui.el("span", { class: "badge", text: "Заявку надіслано" })]
+              : [actionButton("Додати в друзі", act(() => api.invoke("friend_request_send", { target: name }), "Заявку надіслано"), true)];
+        const row = personRow(name, player.display_name || "Публічний профіль", ...actions);
+        row.append(ui.el("details", {}, ui.el("summary", { text: "Про гравця" }), ui.el("p", { text: player.bio || "Опису ще немає." })));
+        fr.list.append(row);
       }
     }
   }
   function directAdd() {
     const name = fr.direct.value.trim();
-    if (!name) { api.notify("Введіть нікнейм гравця!"); return; }
+    if (!name || fr.busy || fr.loading) return;
+    if (fr.tab !== "local" && !fr.data?.linked) return;
     fr.direct.value = "";
-    if (fr.tab === "local") act(async () => { if (!(await api.invoke("local_friend_add", { name }))) throw new Error(`Гравець «${name}» вже є у списку ігрових друзів!`); }, `Гравця «${name}» додано у friends.json клієнта!`)();
-    else act(() => api.invoke("friend_request_send", { target: name }), (target) => `Заявку надіслано гравцю ${target || name}!`)();
+    if (fr.tab === "local") act(() => api.invoke("local_friend_add", { name }), "Гравця додано лише в локальний friends.json")();
+    else act(() => api.invoke("friend_request_send", { target: name }), "Заявку надіслано")();
   }
+
   (window.LunarixExtensions ||= []).push({
     tabs: [{ id: "chat", label: "Глобальний чат" }, { id: "friends", label: "Друзі" }],
     mount(context) {
@@ -185,10 +258,12 @@
     },
     render() {
       if (!api) return;
+      const actor = api.state.account?.id || null;
+      if (fr.actor !== actor) { resetFriends(); fr.actor = actor; }
       const signed = Boolean(api.state.account);
       chat.signin.hidden = fr.signin.hidden = signed;
       chat.body.hidden = fr.body.hidden = !signed;
-      if (!signed) { chat.loaded = false; fr.data = null; }
+      if (!signed) { chat.loaded = false; ui.clear(fr.list); }
     }
   });
 })();

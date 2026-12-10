@@ -295,6 +295,37 @@ impl RequestError {
 }
 
 impl AuthManager {
+    /// Friendship actions always hold the session lock and send its JWT.
+    /// Only an explicit HTTP 401 can trigger one rotation/retry; never replay
+    /// an uncertain write after a timeout, 5xx or malformed server response.
+    pub async fn social_rpc(&self, action: crate::social_contract::Action) -> Result<Value> {
+        use crate::social_contract::{failure, RPC_PATH};
+        let payload = action.payload()?;
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state).map_err(|_| failure("not_authenticated"))?;
+        let mut response = self.request(RPC_PATH, &payload, Some(&token), None).await;
+        if matches!(&response, Err(e) if e.status == Some(StatusCode::UNAUTHORIZED)) {
+            self.rotate_locked(&mut state)
+                .await
+                .map_err(|_| failure("not_authenticated"))?;
+            let token = Self::token(&state).map_err(|_| failure("not_authenticated"))?;
+            response = self.request(RPC_PATH, &payload, Some(&token), None).await;
+        }
+        let data = response.map_err(|e| {
+            if e.status == Some(StatusCode::NOT_FOUND)
+                || matches!(e.code.as_str(), "PGRST202" | "42883")
+            {
+                failure("backend_pending")
+            } else if e.status == Some(StatusCode::UNAUTHORIZED) {
+                failure("not_authenticated")
+            } else {
+                failure("generic")
+            }
+        })?;
+        action.validate(&data)?;
+        Ok(data)
+    }
+
     pub fn new(session_path: PathBuf) -> Self {
         Self {
             session_path,
@@ -1320,6 +1351,263 @@ mod tests {
         assert!(token_aal("garbage").is_none());
         assert!(path_id("../x").is_err());
         assert!(path_id("2b5d0c1e-aaaa-4bbb-8ccc-1234567890ab").is_ok());
+    }
+
+    #[tokio::test]
+    async fn social_uses_jwt_not_metadata_and_rotates_only_once_on_401() {
+        use crate::social_contract::{Action, RPC_PATH as SOCIAL};
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::error(SOCIAL, 401, json!({"code":"PGRST301"})),
+            Reply::ok(
+                REFRESH_PATH,
+                session("social-new-access", "social-new-refresh"),
+            ),
+            Reply::ok(SOCIAL, json!({"ok":true})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        {
+            let mut state = manager.state.lock().await;
+            state.session =
+                Some(Session::parse(session("social-old-access", "social-old-refresh")).unwrap());
+            state.remember = true;
+        }
+        manager
+            .social_rpc(Action::Send("Comet".into()))
+            .await
+            .unwrap();
+        let requests = server.finish().await;
+        assert!(requests[0]
+            .headers
+            .to_lowercase()
+            .contains("authorization: bearer social-old-access"));
+        assert!(requests[2]
+            .headers
+            .to_lowercase()
+            .contains("authorization: bearer social-new-access"));
+        assert_eq!(
+            requests[0].body,
+            json!({"p_action":"send","p_target":"Comet","p_id":null})
+        );
+        assert_eq!(requests[0].body, requests[2].body);
+        let cache = fs::read_to_string(temp.cache()).unwrap();
+        assert!(cache.contains("social-new-refresh"));
+        assert!(!cache.contains("social-new-access") && !cache.contains("Nightfox"));
+    }
+
+    #[tokio::test]
+    async fn social_never_replays_uncertain_writes_or_leaks_raw_errors() {
+        use crate::social_contract::{Action, RPC_PATH as SOCIAL};
+        for (status, body, expected) in [
+            (
+                503,
+                json!({"message":"secret server detail"}),
+                "social:generic",
+            ),
+            (404, json!({"code":"PGRST202"}), "social:backend_pending"),
+            (403, json!({"message":"private details"}), "social:generic"),
+            (
+                200,
+                json!({"error":"second_factor_required"}),
+                "social:second_factor_required",
+            ),
+            (
+                200,
+                json!({"error":"already_exists"}),
+                "social:already_exists",
+            ),
+            (200, json!({"error":"secret SQL detail"}), "social:generic"),
+            (200, json!({}), "social:generic"),
+        ] {
+            let temp = TempDir::new();
+            let server = MockServer::start(vec![Reply::error(SOCIAL, status, body)]).await;
+            let manager = server.manager(temp.cache());
+            manager.state.lock().await.session =
+                Some(Session::parse(session("jwt", "refresh")).unwrap());
+            assert_eq!(
+                manager
+                    .social_rpc(Action::Send("Comet".into()))
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+            assert_eq!(server.finish().await.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn social_overview_uses_verified_identity_and_unlinked_is_not_empty_success() {
+        use crate::social_contract::{Action, FriendsData, RPC_PATH as SOCIAL};
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::ok(SOCIAL, json!({"linked":true,"me":"VerifiedOrbit","requests":[],"truncated":false})),
+            Reply::ok(SOCIAL, json!({"linked":false,"me":null,"requests":[],"truncated":false})),
+            Reply::ok(SOCIAL, json!({"linked":true,"me":"VerifiedOrbit","requests":"malformed","truncated":false})),
+        ]).await;
+        let manager = server.manager(temp.cache());
+        manager.state.lock().await.session =
+            Some(Session::parse(session("jwt", "refresh")).unwrap());
+        let data = FriendsData::parse(manager.social_rpc(Action::Overview).await.unwrap()).unwrap();
+        assert_eq!(data.me.as_deref(), Some("VerifiedOrbit")); // auth metadata is Nightfox
+        let data = FriendsData::parse(manager.social_rpc(Action::Overview).await.unwrap()).unwrap();
+        assert!(!data.linked && data.me.is_none());
+        assert!(manager.social_rpc(Action::Overview).await.is_err());
+        assert_eq!(server.finish().await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn social_network_disconnect_is_not_replayed() {
+        use crate::social_contract::Action;
+        let temp = TempDir::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut manager = AuthManager::new(temp.cache());
+        manager.base_url = format!("http://{}", listener.local_addr().unwrap());
+        manager.anon_key = "fixture-public".into();
+        manager.state.lock().await.session =
+            Some(Session::parse(session("jwt", "refresh")).unwrap());
+        let closed = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            // Drop the connection without a response: an uncertain commit.
+        });
+        assert_eq!(
+            manager
+                .social_rpc(Action::Send("Comet".into()))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "social:generic"
+        );
+        closed.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn social_holds_session_mutex_until_write_finishes_then_logout_clears_it() {
+        use crate::social_contract::{Action, RPC_PATH as SOCIAL};
+        let temp = TempDir::new();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut blocked = Reply::ok(SOCIAL, json!({"ok":true}));
+        blocked.entered = Some(entered.clone());
+        blocked.release = Some(release.clone());
+        let server =
+            MockServer::start(vec![blocked, Reply::empty("/auth/v1/logout?scope=local")]).await;
+        let manager = Arc::new(server.manager(temp.cache()));
+        manager.state.lock().await.session =
+            Some(Session::parse(session("jwt", "refresh")).unwrap());
+        let write = {
+            let m = manager.clone();
+            tokio::spawn(async move { m.social_rpc(Action::Send("Comet".into())).await })
+        };
+        entered.notified().await;
+        let logout = {
+            let m = manager.clone();
+            tokio::spawn(async move { m.logout().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!logout.is_finished());
+        release.notify_one();
+        write.await.unwrap().unwrap();
+        logout.await.unwrap().unwrap();
+        assert_eq!(
+            manager
+                .social_rpc(Action::Overview)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "social:not_authenticated"
+        );
+        assert_eq!(server.finish().await.len(), 2);
+    }
+
+    /// Full shared SQL contract, orchestrated only by tests/social/run.sh.
+    #[tokio::test]
+    #[ignore = "requires tests/social/run.sh disposable PostgreSQL + real site adapter"]
+    async fn social_shared_database_bidirectional() {
+        use crate::social_contract::{Action, FriendsData};
+        let base = std::env::var("LUNARIX_SOCIAL_FIXTURE_URL").expect("run tests/social/run.sh");
+        let url = reqwest::Url::parse(&base).unwrap();
+        assert_eq!(
+            url.host_str(),
+            Some("127.0.0.1"),
+            "fixture must be local only"
+        );
+        let token = std::env::var("LUNARIX_SOCIAL_FIXTURE_TOKEN").unwrap();
+        let temp = TempDir::new();
+        let mut manager = AuthManager::new(temp.cache());
+        manager.base_url = base.clone();
+        manager.anon_key = "fixture-public".into();
+        manager.state.lock().await.session =
+            Some(Session::parse(session(&token, "fixture-refresh")).unwrap());
+        async fn website(base: &str, step: &str) {
+            let response = reqwest::Client::new()
+                .post(format!("{base}/test/site-step"))
+                .json(&json!({"step":step}))
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "site fixture failed at {step}"
+            );
+            assert_eq!(response.json::<Value>().await.unwrap()["ok"], true);
+            println!("PASS website real adapter: {step}");
+        }
+        async fn overview(manager: &AuthManager) -> FriendsData {
+            FriendsData::parse(manager.social_rpc(Action::Overview).await.unwrap()).unwrap()
+        }
+        let data = overview(&manager).await;
+        assert_eq!(data.me.as_deref(), Some("Orbit")); // not mutable Nightfox metadata
+        assert!(data.friends.is_empty() && data.incoming.is_empty() && data.outgoing.is_empty());
+        manager
+            .social_rpc(Action::Send("Comet".into()))
+            .await
+            .unwrap();
+        website(&base, "accept").await;
+        let data = overview(&manager).await;
+        assert_eq!(data.friends.len(), 1);
+        println!("PASS launcher send → website accept → launcher refresh accepted");
+        website(&base, "remove").await;
+        assert!(overview(&manager).await.friends.is_empty());
+        website(&base, "send").await;
+        let data = overview(&manager).await;
+        assert_eq!(data.incoming.len(), 1);
+        manager
+            .social_rpc(Action::Accept(data.incoming[0].id.clone()))
+            .await
+            .unwrap();
+        website(&base, "friend").await;
+        let data = overview(&manager).await;
+        manager
+            .social_rpc(Action::Delete(data.friends[0].id.clone()))
+            .await
+            .unwrap();
+        website(&base, "empty").await;
+        println!(
+            "PASS website send → launcher accept → website refresh accepted → launcher remove"
+        );
+        website(&base, "send").await;
+        let data = overview(&manager).await;
+        manager
+            .social_rpc(Action::Delete(data.incoming[0].id.clone()))
+            .await
+            .unwrap();
+        website(&base, "empty").await;
+        manager
+            .social_rpc(Action::Send("Comet".into()))
+            .await
+            .unwrap();
+        website(&base, "incoming").await;
+        let data = overview(&manager).await;
+        manager
+            .social_rpc(Action::Delete(data.outgoing[0].id.clone()))
+            .await
+            .unwrap();
+        website(&base, "empty").await;
+        println!("PASS launcher decline and cancel → website refresh empty; actual SQL rows, not painted fixture state");
     }
 
     #[tokio::test]

@@ -6,7 +6,8 @@
 use crate::{
     catalog::{self, Kind},
     config, downloader, error, local_configs, profile,
-    social::{self, CloudConfig, CommunityPack, FriendsData},
+    social::{self, CloudConfig, CommunityPack},
+    social_contract::{Action as SocialAction, FriendsData, PublicPlayer},
     AppState,
 };
 use anyhow::anyhow;
@@ -312,10 +313,14 @@ pub(crate) struct FriendsView {
 
 #[tauri::command]
 pub(crate) async fn friends_data(state: State<'_, AppState>) -> Res<FriendsView> {
-    let me = me(&state).await?;
     let root = local_configs::client_root();
+    let value = state
+        .auth
+        .social_rpc(SocialAction::Overview)
+        .await
+        .map_err(error)?;
     Ok(FriendsView {
-        cloud: state.social.friends(&me).await.map_err(error)?,
+        cloud: FriendsData::parse(value).map_err(error)?,
         local: local_configs::load_friends(&root),
         local_file: local_configs::friends_file(&root)
             .to_string_lossy()
@@ -325,30 +330,80 @@ pub(crate) async fn friends_data(state: State<'_, AppState>) -> Res<FriendsView>
 
 #[tauri::command]
 pub(crate) async fn friend_request_send(state: State<'_, AppState>, target: String) -> Res<String> {
-    let me = me(&state).await?;
     state
-        .social
-        .send_friend_request(&me, &target)
+        .auth
+        .social_rpc(SocialAction::Send(target.clone()))
         .await
-        .map_err(error)
+        .map_err(error)?;
+    Ok(target.trim().into())
 }
 
 #[tauri::command]
 pub(crate) async fn friend_request_accept(state: State<'_, AppState>, id: Value) -> Res<()> {
-    let me = me(&state).await?;
-    state.social.accept_request(&me, &id).await.map_err(error)
+    state
+        .auth
+        .social_rpc(SocialAction::Accept(request_id(id)?))
+        .await
+        .map_err(error)?;
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn friend_request_delete(state: State<'_, AppState>, id: Value) -> Res<()> {
-    let me = me(&state).await?;
-    state.social.delete_request(&me, &id).await.map_err(error)
+    state
+        .auth
+        .social_rpc(SocialAction::Delete(request_id(id)?))
+        .await
+        .map_err(error)?;
+    Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn friend_remove(state: State<'_, AppState>, name: String) -> Res<()> {
-    let me = me(&state).await?;
-    state.social.remove_friend(&me, &name).await.map_err(error)
+pub(crate) async fn friend_remove(state: State<'_, AppState>, id: Value) -> Res<()> {
+    state
+        .auth
+        .social_rpc(SocialAction::Delete(request_id(id)?))
+        .await
+        .map_err(error)?;
+    Ok(())
+}
+
+fn request_id(id: Value) -> Res<String> {
+    match id {
+        Value::String(id) => Ok(id),
+        Value::Number(id) if id.is_u64() => Ok(id.to_string()),
+        _ => Err(crate::social_contract::failure("stale_request").to_string()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn friends_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Res<Vec<PublicPlayer>> {
+    let value = state
+        .auth
+        .social_rpc(SocialAction::Search(query))
+        .await
+        .map_err(error)?;
+    PublicPlayer::parse(value).map_err(error)
+}
+
+#[derive(Serialize)]
+pub(crate) struct LocalFriendsView {
+    local: Vec<String>,
+    local_file: String,
+}
+
+#[tauri::command]
+pub(crate) fn local_friends_data() -> LocalFriendsView {
+    let root = local_configs::client_root();
+    LocalFriendsView {
+        local: local_configs::load_friends(&root),
+        local_file: local_configs::friends_file(&root)
+            .to_string_lossy()
+            .into_owned(),
+    }
 }
 
 #[tauri::command]

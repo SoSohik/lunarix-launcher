@@ -7,6 +7,7 @@ pub mod launcher;
 pub mod local_configs;
 pub mod profile;
 pub mod social;
+pub mod social_contract;
 mod utilities;
 
 use auth::{AccountView, AuthManager, SignupResult};
@@ -516,6 +517,8 @@ pub fn run() {
             commands::local_config_write,
             commands::open_client_config_folder,
             commands::friends_data,
+            commands::friends_search,
+            commands::local_friends_data,
             commands::friend_request_send,
             commands::friend_request_accept,
             commands::friend_request_delete,

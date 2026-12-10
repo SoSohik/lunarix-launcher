@@ -1,14 +1,16 @@
 //! Community surfaces of the Python launcher (`core/cloud_configs.py`):
-//! cloud configs with share codes, global chat, presence, friends and the
+//! cloud configs with share codes, global chat, presence and the
 //! community resource-pack catalogue.
 //!
 //! The live tables are the same ones the Python launcher uses, through the
-//! same public anon PostgREST role (never `service_role`). The author of every
+//! same legacy public anon PostgREST role (never `service_role`). Friendship
+//! operations have moved to AuthManager::social_rpc and social_contract.rs.
+//! The author of every legacy
 //! write is the nickname of the signed-in Supabase session, passed in by the
 //! command layer, never a value typed in the UI. Server bodies and URLs are
 //! never returned to the UI.
 use crate::auth::{SUPABASE_ANON_KEY, SUPABASE_URL};
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, ensure, Result};
 use reqwest::{Client, Method, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -58,22 +60,6 @@ pub struct Presence {
     pub text: String,
     pub activity: String,
     pub server: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Request {
-    pub id: String,
-    pub user: String,
-}
-
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct FriendsData {
-    pub me: String,
-    pub friends: Vec<String>,
-    pub incoming: Vec<Request>,
-    pub outgoing: Vec<Request>,
-    pub users: Vec<String>,
-    pub presence: BTreeMap<String, Presence>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -139,7 +125,7 @@ fn number(value: &Value, key: &str) -> i64 {
 }
 
 /// Nicknames and share codes are interpolated into PostgREST filters, so they
-/// are validated and always quoted (`"…"`) inside `or=(…)` expressions.
+/// are validated before use in legacy community fields.
 pub fn validate_user(name: &str) -> Result<String> {
     let name = name.trim();
     ensure!(!name.is_empty(), "Нікнейм не може бути порожнім");
@@ -153,10 +139,6 @@ pub fn validate_user(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
-fn quoted(value: &str) -> String {
-    format!("\"{value}\"")
-}
-
 pub fn validate_code(code: &str) -> Result<String> {
     let code = code.trim().to_uppercase();
     ensure!(
@@ -164,21 +146,6 @@ pub fn validate_code(code: &str) -> Result<String> {
         "Код конфігу складається з латинських літер і цифр"
     );
     Ok(code)
-}
-
-fn validate_row_id(id: &Value) -> Result<String> {
-    let id = match id {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        _ => bail!("Некоректна заявка"),
-    };
-    ensure!(
-        !id.is_empty()
-            && id.len() <= 64
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-        "Некоректна заявка"
-    );
-    Ok(id)
 }
 
 pub fn share_code() -> String {
@@ -329,20 +296,6 @@ pub fn parse_friends(rows: &Value, me: &str) -> Vec<String> {
     }
     out.sort_by_key(|n| n.to_lowercase());
     out
-}
-
-fn parse_requests(rows: &Value, user_key: &str) -> Vec<Request> {
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            Some(Request {
-                id: validate_row_id(row.get("id")?).ok()?,
-                user: text(row, user_key, ""),
-            })
-        })
-        .filter(|r| !r.user.is_empty())
-        .collect()
 }
 
 pub fn parse_packs(rows: &Value) -> Vec<CommunityPack> {
@@ -625,141 +578,6 @@ impl Social {
         Ok(parse_presence(&rows, chrono::Utc::now().timestamp()))
     }
 
-    // Friends
-    pub async fn friends(&self, me: &str) -> Result<FriendsData> {
-        let me = validate_user(me)?;
-        let q = quoted(&me);
-        let users_q = [
-            ("select", "username,created_at".to_string()),
-            ("order", "created_at.desc".to_string()),
-        ];
-        let accepted_q = [
-            ("status", "eq.accepted".to_string()),
-            ("or", format!("(sender.eq.{q},receiver.eq.{q})")),
-            ("select", "sender,receiver".to_string()),
-        ];
-        let incoming_q = [
-            ("receiver", format!("eq.{me}")),
-            ("status", "eq.pending".to_string()),
-            ("select", "id,sender,created_at".to_string()),
-        ];
-        let outgoing_q = [
-            ("sender", format!("eq.{me}")),
-            ("status", "eq.pending".to_string()),
-            ("select", "id,receiver,created_at".to_string()),
-        ];
-        let (users, accepted, incoming, outgoing, presence) = tokio::join!(
-            self.get("accounts", &users_q),
-            self.get("friend_requests", &accepted_q),
-            self.get("friend_requests", &incoming_q),
-            self.get("friend_requests", &outgoing_q),
-            self.presence(),
-        );
-        let accepted = accepted?;
-        let users = users
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|u| u.get("username").and_then(Value::as_str).map(str::to_owned))
-            .filter(|u| !u.is_empty())
-            .collect();
-        Ok(FriendsData {
-            friends: parse_friends(&accepted, &me),
-            incoming: parse_requests(&incoming.unwrap_or(Value::Null), "sender"),
-            outgoing: parse_requests(&outgoing.unwrap_or(Value::Null), "receiver"),
-            users,
-            presence: presence.unwrap_or_default(),
-            me,
-        })
-    }
-
-    pub async fn send_friend_request(&self, me: &str, target: &str) -> Result<String> {
-        let me = validate_user(me)?;
-        let target = validate_user(target)?;
-        ensure!(
-            !me.eq_ignore_ascii_case(&target),
-            "Не можна надіслати заявку самому собі"
-        );
-        let (a, b) = (quoted(&me), quoted(&target));
-        let existing = self
-            .get(
-                "friend_requests",
-                &[
-                    (
-                        "or",
-                        format!("(and(sender.eq.{a},receiver.eq.{b}),and(sender.eq.{b},receiver.eq.{a}))"),
-                    ),
-                    ("select", "id,status".into()),
-                ],
-            )
-            .await?;
-        if let Some(first) = existing.as_array().and_then(|a| a.first()) {
-            if text(first, "status", "") == "accepted" {
-                bail!("Ви вже є друзями!");
-            }
-            bail!("Заявку в друзі вже надіслано!");
-        }
-        self.call(
-            Method::POST,
-            "friend_requests",
-            &[],
-            Some(json!({"sender": me, "receiver": target, "status": "pending"})),
-            None,
-        )
-        .await?;
-        Ok(target)
-    }
-
-    /// Only the receiver can accept (filter by both id and receiver).
-    pub async fn accept_request(&self, me: &str, id: &Value) -> Result<()> {
-        let me = validate_user(me)?;
-        let id = validate_row_id(id)?;
-        self.call(
-            Method::PATCH,
-            "friend_requests",
-            &[("id", format!("eq.{id}")), ("receiver", format!("eq.{me}"))],
-            Some(json!({"status": "accepted"})),
-            None,
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Decline (as receiver) or cancel (as sender); never another pair's row.
-    pub async fn delete_request(&self, me: &str, id: &Value) -> Result<()> {
-        let me = quoted(&validate_user(me)?);
-        let id = validate_row_id(id)?;
-        self.call(
-            Method::DELETE,
-            "friend_requests",
-            &[
-                ("id", format!("eq.{id}")),
-                ("or", format!("(sender.eq.{me},receiver.eq.{me})")),
-            ],
-            None,
-            None,
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn remove_friend(&self, me: &str, other: &str) -> Result<()> {
-        let (a, b) = (quoted(&validate_user(me)?), quoted(&validate_user(other)?));
-        self.call(
-            Method::DELETE,
-            "friend_requests",
-            &[(
-                "or",
-                format!("(and(sender.eq.{a},receiver.eq.{b}),and(sender.eq.{b},receiver.eq.{a}))"),
-            )],
-            None,
-            None,
-        )
-        .await?;
-        Ok(())
-    }
-
     // Community resource packs
     pub async fn packs(&self) -> Result<Vec<CommunityPack>> {
         let rows = self
@@ -846,8 +664,6 @@ mod tests {
         }
         assert_eq!(validate_code(" abc123 ").unwrap(), "ABC123");
         assert!(validate_code("AB&id=1").is_err());
-        assert!(validate_row_id(&json!(42)).is_ok());
-        assert!(validate_row_id(&json!("1;drop")).is_err());
         assert!(validate_chat(&"x".repeat(301)).is_err());
         assert!(validate_chat("  ").is_err());
         let code = share_code();
@@ -893,17 +709,17 @@ mod tests {
 
     /// Loopback PostgREST fixture: author comes from the caller, filters are quoted.
     #[tokio::test]
-    async fn writes_send_session_author_and_quoted_filters() {
+    async fn legacy_chat_transport_is_unchanged() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..1 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = vec![0u8; 16384];
                 let n = stream.read(&mut buf).unwrap();
                 seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                let body = if seen.len() == 1 { "[]" } else { "" };
+                let body = "";
                 write!(
                     stream,
                     "HTTP/1.1 201 Created\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -914,12 +730,9 @@ mod tests {
             seen
         });
         let social = Social::with_base(format!("http://{addr}"));
-        social.send_friend_request("Me", "Bob").await.unwrap();
         social.send_chat("Me", "привіт").await.unwrap();
         let seen = server.join().unwrap();
-        assert!(seen[0].contains("%22Me%22"), "{}", seen[0]);
-        assert!(seen[1].contains("\"sender\":\"Me\""));
-        assert!(seen[2].contains("\"author\":\"Me\"") && seen[2].contains("global_chat"));
+        assert!(seen[0].contains("\"author\":\"Me\"") && seen[0].contains("global_chat"));
         assert!(!seen.iter().any(|r| r.contains("service_role")));
     }
 }

@@ -8,3 +8,6 @@ config.json
 profile/
 __pycache__/
 *.pyc
+
+# Local synthetic test logs, screenshots and recordings
+evidence/
