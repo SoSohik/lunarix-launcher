@@ -41,6 +41,7 @@
     if (/network|connect|timeout|fetch|dns|мереж/i.test(value)) return "Не вдалося з’єднатися із сервером. Перевір інтернет і повтори дію.";
     if (/java/i.test(value)) return "Не вдалося запустити Java. Перевір шлях у налаштуваннях.";
     if (/space|disk|permission|access.denied/i.test(value)) return "Перевір вільне місце й доступ до папки гри.";
+    if (/manifest|маніфест|release|sha|hash|version/i.test(value)) return "Не вдалося отримати дані про оновлення. Гра працює, спробуй «Оновити стан» пізніше.";
     return "Не вдалося виконати дію. Перевір з’єднання й налаштування та спробуй ще раз.";
   }
   function redact(value) {
@@ -52,6 +53,21 @@
       .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[приховано]")
       .replace(/[A-Za-z0-9_+/=-]{40,}(?:\.[A-Za-z0-9_+/=-]+)*/g, "[приховано]")
       .slice(0, 2000);
+  }
+  // Raw backend reason, redacted, for the log only (never for alerts).
+  function errorText(error) {
+    const value = typeof error === "string" ? error : error?.message || (error && typeof error === "object" ? JSON.stringify(error) : String(error ?? ""));
+    return redact(value || "невідома помилка");
+  }
+  // Startup/refresh steps: tell the user which step failed, not only a generic text.
+  const step = (name, promise) => Promise.resolve(promise).catch((error) => { throw { step: name, error }; });
+  function stepFailure(reason) {
+    if (reason && typeof reason === "object" && "step" in reason) {
+      log(`Крок «${reason.step}» не вдався: ${errorText(reason.error)}`);
+      return `${reason.step}: ${safeError(reason.error)}`;
+    }
+    log(`Помилка: ${errorText(reason)}`);
+    return safeError(reason);
   }
   function notify(message, success = false) {
     text("notice-text", message);
@@ -152,8 +168,9 @@
     render();
     try { await work(); }
     catch (error) {
-      notify(safeError(error));
-      if (kind === "install" || kind === "launch") text("progress-message", safeError(error));
+      const message = stepFailure(error);
+      notify(message);
+      if (kind === "install" || kind === "launch") text("progress-message", message);
       log("Дію не завершено. Дивись повідомлення у лаунчері.");
     }
     finally {
@@ -316,7 +333,10 @@
   $("update-client").addEventListener("click", () => play(true));
   $("open-folder").addEventListener("click", () => operation("folder", () => invoke("open_game_folder")));
   $("refresh-client").addEventListener("click", () => operation("refresh", async () => {
-    const results = await Promise.allSettled([readClient(), invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; })]);
+    const results = await Promise.allSettled([
+      step("Стан клієнта", readClient()),
+      step("Дані оновлень", invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; }))
+    ]);
     const failed = results.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
     text("progress-message", "Стан клієнта оновлено.");
@@ -452,17 +472,19 @@
       return;
     }
     const results = await Promise.allSettled([
-      invoke("get_settings").then(fillSettings),
-      readClient(),
-      invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; }),
-      invoke("restore_session").then(async (account) => { state.account = account; await subscription(); })
+      step("Налаштування", invoke("get_settings").then(fillSettings)),
+      step("Стан клієнта", readClient()),
+      step("Дані оновлень", invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; })),
+      step("Акаунт і підписка", invoke("restore_session").then(async (account) => { state.account = account; await subscription(); }))
     ]);
     // The concurrent first settings read may precede restore_session's write.
     // Re-read only after the entire startup batch has settled.
     try { await syncAuthSettings(); }
-    catch (reason) { results.push({ status: "rejected", reason }); }
+    catch (error) { results.push({ status: "rejected", reason: { step: "Нікнейм акаунта", error } }); }
     const failures = results.filter((result) => result.status === "rejected");
-    if (failures.length) notify(safeError(failures[0].reason));
+    // Log every failed step; show the first one in the alert with its step name.
+    const messages = failures.map((result) => stepFailure(result.reason));
+    if (messages.length) notify(messages[0]);
     // A launch cannot safely proceed without loaded settings.
     if (!state.settings) { state.clientKnown = false; notify("Не вдалося прочитати налаштування. Заповни й збережи їх або перезапусти лаунчер."); }
     state.busy = null;
