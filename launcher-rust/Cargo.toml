@@ -1,6 +1,6 @@
 [package]
 name = "lunarix-launcher"
-version = "2.3.0"
+version = "2.3.1"
 description = "Lunarix Launcher — Rust + Tauri 2"
 authors = ["Lunarix"]
 edition = "2021"

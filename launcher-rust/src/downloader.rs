@@ -2979,10 +2979,12 @@ mod update_tests {
     #[test]
     fn released_versions_never_downgrade_the_rust_launcher() {
         let current = env!("CARGO_PKG_VERSION");
-        assert_eq!(current, "2.3.0");
         let old = release("v2.2.1", vec![asset("Lunarix.Launcher.exe", 10, None)]);
         assert!(launcher_from(None, Some(&old), current).is_none());
-        let same = release("v2.3.0", vec![asset("Lunarix.Launcher.exe", 10, None)]);
+        let same = release(
+            &format!("v{current}"),
+            vec![asset("Lunarix.Launcher.exe", 10, None)],
+        );
         assert!(launcher_from(None, Some(&same), current).is_none());
         let new = release(
             "v2.4.0",
