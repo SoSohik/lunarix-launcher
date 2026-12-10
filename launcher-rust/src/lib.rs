@@ -286,6 +286,32 @@ async fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
             format!("[!] Профіль не експортовано для гри: {err}"),
         );
     }
+    // Cosmetics equipped on the website → game's cosmetics.json (never blocks launch).
+    if let Ok(nick) = state.auth.signed_in_username().await {
+        match state.social.cosmetic_loadout(&nick).await {
+            Ok(Some(loadout)) => match profile::write_cosmetics(&settings, &loadout) {
+                Ok(_) => {
+                    let _ = app.emit(
+                        "launcher-log",
+                        "[*] Косметику з сайту застосовано".to_string(),
+                    );
+                }
+                Err(err) => {
+                    let _ = app.emit(
+                        "launcher-log",
+                        format!("[!] Косметику не записано: {err}"),
+                    );
+                }
+            },
+            Ok(None) => {}
+            Err(err) => {
+                let _ = app.emit(
+                    "launcher-log",
+                    format!("[!] Косметику з сайту не отримано: {err}"),
+                );
+            }
+        }
+    }
     let logs = app.clone();
     let log = Arc::new(move |line: String| {
         let _ = logs.emit("launcher-log", line);
