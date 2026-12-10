@@ -1,0 +1,33 @@
+{
+  "parent": {
+    "id": "1.21.11",
+    "mainClass": "net.minecraft.client.main.Main",
+    "assets": "29",
+    "assetIndex": {"id":"29", "url":"https://example.invalid/index.json"},
+    "libraries": [
+      {"name":"org.example:common:1.0","downloads":{"artifact":{"path":"org/example/common/1.0/common-1.0.jar"}}},
+      {"name":"org.example:windows-only:1","rules":[{"action":"allow","os":{"name":"windows"}}]},
+      {"name":"org.example:linux-only:1","rules":[{"action":"allow","os":{"name":"linux"}}]},
+      {"name":"org.lwjgl:lwjgl:3.3.3","downloads":{"artifact":{"path":"org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar"},"classifiers":{"natives-windows":{"path":"org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar"},"natives-linux":{"path":"org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar"}}},"natives":{"windows":"natives-windows","linux":"natives-linux"},"extract":{"exclude":["META-INF/","exclude/"]}},
+      {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows"},
+      {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-linux"},
+      {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows-arm64"},
+      {"name":"ru.legacylauncher:shim:1"},
+      {"name":"org.example:blocked:1","rules":[{"action":"allow"},{"action":"disallow","os":{"name":"windows"}}]}
+    ],
+    "arguments": {
+      "jvm":["-Djava.library.path=${natives_directory}","-cp","${classpath}",{"rules":[{"action":"allow","os":{"name":"windows"}}],"value":["-Dos.windows=true"]}],
+      "game":["--username","${auth_player_name}","--assetIndex","${assets_index_name}","--userType","${user_type}",{"rules":[{"action":"allow","features":{"is_demo_user":true}}],"value":"--demo"},{"rules":[{"action":"allow","features":{"has_custom_resolution":true}}],"value":["--width","${resolution_width}","--height","${resolution_height}"]}]
+    }
+  },
+  "child": {
+    "id":"Lunarix Client 1.21.11",
+    "inheritsFrom":"1.21.11",
+    "mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
+    "libraries":[
+      {"name":"org.example:common:2.0","downloads":{"artifact":{"path":"org/example/common/2.0/common-2.0.jar"}}},
+      {"name":"net.fabricmc:fabric-loader:0.18.4","url":"https://maven.fabricmc.net/"}
+    ],
+    "arguments":{"jvm":["-Dfabric.development=false"],"game":["--fabricOption","with spaces"]}
+  }
+}

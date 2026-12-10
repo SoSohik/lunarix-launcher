@@ -1,0 +1,12 @@
+/* Shared working surfaces on the Candy Orbit primitives. */
+.download-variants{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.download-variants .settings-section{display:flex;flex-direction:column;gap:12px}
+.download-variants h2{font:800 32px/1.05 var(--font-display);letter-spacing:-.03em}
+.download-variants code{padding:8px 12px;border-radius:var(--r-xs);background:var(--bg-2);color:var(--muted);font:13px var(--font-mono);overflow-wrap:anywhere;align-self:flex-start}
+.download-variants button{width:100%;margin-top:auto;white-space:normal}
+.download-access p{margin:8px 0 16px}
+#standalone-progress{margin:16px 0}
+textarea{width:100%;min-height:120px;padding:14px 18px;border:0;border-radius:var(--r-sm);background:var(--bg-2);color:var(--text);resize:vertical}
+select{appearance:none;padding-right:40px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 22px) 52%,calc(100% - 16px) 52%;background-size:6px 6px;background-repeat:no-repeat}
+.page code,.page textarea{overflow-wrap:anywhere}
+.page button{max-width:100%}
