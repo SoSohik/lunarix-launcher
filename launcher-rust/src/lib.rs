@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 mod commands;
 pub mod config;
+pub mod content_sync;
 pub mod downloader;
 pub mod launcher;
 pub mod local_configs;
@@ -66,6 +67,25 @@ impl AppState {
     }
 }
 
+async fn startup_content(state: &AppState, account: &AccountView) {
+    if !account.second_factor.satisfied {
+        return;
+    }
+    let Ok(settings) = state.settings() else {
+        return;
+    };
+    if config::validate(&settings).is_err() {
+        return;
+    }
+    let target = content_sync::Target {
+        minecraft: launcher::MC_VERSION.into(),
+        loader: "fabric".into(),
+    };
+    // Review-only backend is disabled by default. Do not expose response bodies,
+    // tokens, URLs or local filesystem details via authentication errors.
+    let _ = content_sync::startup(&state.auth, &PathBuf::from(settings.game_dir), target).await;
+}
+
 fn error(error: anyhow::Error) -> String {
     // Auth hides server bodies; do not use debug formatting (may contain request secrets).
     error.to_string()
@@ -85,6 +105,7 @@ async fn login(
         .await
         .map_err(error)?;
     state.set_username(&account.username);
+    startup_content(&state, &account).await;
     Ok(account)
 }
 
@@ -103,6 +124,7 @@ async fn signup(
         .map_err(error)?;
     if let Some(account) = &result.account {
         state.set_username(&account.username);
+        startup_content(&state, account).await;
     }
     Ok(result)
 }
@@ -121,6 +143,7 @@ async fn verify_signup(
         .await
         .map_err(error)?;
     state.set_username(&account.username);
+    startup_content(&state, &account).await;
     Ok(account)
 }
 
@@ -132,7 +155,9 @@ async fn resend_signup(state: State<'_, AppState>, email: String) -> Result<(), 
 #[tauri::command]
 async fn verify_totp(state: State<'_, AppState>, code: String) -> Result<AccountView, String> {
     let _op = state.begin(3)?;
-    state.auth.verify_totp(code).await.map_err(error)
+    let account = state.auth.verify_totp(code).await.map_err(error)?;
+    startup_content(&state, &account).await;
+    Ok(account)
 }
 
 #[tauri::command]
@@ -172,11 +197,13 @@ async fn verify_email_code(
     enable: bool,
 ) -> Result<AccountView, String> {
     let _op = state.begin(3)?;
-    state
+    let account = state
         .auth
         .verify_email_code(code, enable)
         .await
-        .map_err(error)
+        .map_err(error)?;
+    startup_content(&state, &account).await;
+    Ok(account)
 }
 
 #[tauri::command]
@@ -197,6 +224,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<Option<AccountVie
     let account = state.auth.restore().await.map_err(error)?;
     if let Some(account) = &account {
         state.set_username(&account.username);
+        startup_content(&state, account).await;
     }
     Ok(account)
 }
@@ -206,6 +234,7 @@ async fn refresh_session(state: State<'_, AppState>) -> Result<AccountView, Stri
     let _op = state.begin(3)?;
     let account = state.auth.refresh().await.map_err(error)?;
     state.set_username(&account.username);
+    startup_content(&state, &account).await;
     Ok(account)
 }
 
