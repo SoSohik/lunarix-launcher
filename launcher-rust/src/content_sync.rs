@@ -117,9 +117,9 @@ fn alnum_id(s: &str) -> bool {
 fn filename(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 180
-        && !s.starts_with('.')
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
         && !s.ends_with('.')
         && !s.contains("..")
         && ![
@@ -283,7 +283,24 @@ fn equal(path: &Path, hash: &str, size: u64) -> Result<bool> {
         format!("{:x}", digest.finalize()).eq_ignore_ascii_case(hash),
         "existing_conflict"
     );
+    // A receipt may follow a prior publication whose directory sync failed.
+    // Retry that durability step before acknowledging it.
+    #[cfg(unix)]
+    f.sync_all()?;
+    sync_parents(path)?;
     Ok(true)
+}
+
+fn sync_parents(path: &Path) -> Result<()> {
+    // Persist the final directory entry and newly created parent directories.
+    // Windows has no portable std directory-fsync equivalent; see CONTENT.md.
+    #[cfg(unix)]
+    for parent in path.ancestors().skip(1) {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 struct Stage(PathBuf);
@@ -312,7 +329,7 @@ fn commit(stage: &Stage, path: &Path, hash: &str, size: u64) -> Result<()> {
     safe_path(path)?;
     // hard_link creates the final name atomically and MUST NOT replace an existing name.
     match fs::hard_link(&stage.0, path) {
-        Ok(()) => Ok(()),
+        Ok(()) => sync_parents(path),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(equal(path, hash, size)?, "existing_conflict");
             Ok(())
@@ -465,6 +482,14 @@ mod tests {
     #[test]
     fn strict_contract_rejects_untrusted_paths_sources_targets_hashes_counts() {
         assert!(item().validate(&target()).is_ok());
+        let mut plus = item();
+        plus.files[0].file_id = "fabric-api+mc1.21.jar".into();
+        plus.files[0].url =
+            "https://cdn.modrinth.com/data/abcdefgh/versions/12345678/fabric-api+mc1.21.jar".into();
+        assert!(plus.validate(&target()).is_ok());
+        for invalid in ["+fabric.jar", "-fabric.jar", "_fabric.jar", ".fabric.jar"] {
+            assert!(!filename(invalid), "{invalid}");
+        }
         let mut bad = item();
         bad.attempt = 0;
         assert!(bad.validate(&target()).is_err());

@@ -33,7 +33,7 @@ website-provided or guessed latest version. `pending` is sent that exact pair.
 
 Only resolved, pinned Modrinth files from the authenticated queue are accepted:
 8-alphanumeric project/version IDs, exact canonical CDN URL, bounded safe ASCII
-filename, matching JAR/ZIP kind, 128-hex SHA512, size 1–200MiB, maximum64 files
+filename (first ASCII alphanumeric, then ASCII alphanumeric/`-_.+`), matching JAR/ZIP kind, 128-hex SHA512, size 1–200MiB, maximum64 files
 per startup response and a checked 2GiB aggregate byte cap per item and startup
 response. Over-budget batches stop before any download. Unknown fields, wrong targets, mismatched/duplicate config
 pins, unsupported document versions, path traversal, Windows device names and
@@ -48,7 +48,10 @@ endpoint or infer missing dependencies.
 
 Downloads stream with a byte bound and SHA512 into a unique `create_new` stage
 in the destination directory, sync the stage, then publish with an atomic
-no-clobber hard link. A filesystem without hard-link support fails safely.
+no-clobber hard link. Unix syncs all parent directory entries before ACK, including
+on equal-receipt retry. Windows directory-entry power-loss durability is not
+claimed: std has no portable directory-fsync equivalent, although file bytes are
+synced and ordinary process-restart receipts remain idempotent. A filesystem without hard-link support fails safely.
 The stage is removed on success, error or cancellation. It does not extract ZIPs,
 execute JARs, or accept any remote installation path. Parent and final symlinks
 are rejected, including Windows junction/reparse metadata checks. The selected
