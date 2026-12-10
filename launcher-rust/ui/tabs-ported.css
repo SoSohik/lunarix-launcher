@@ -27,7 +27,7 @@
 .segments button.active{background:var(--surface-3);color:var(--text);box-shadow:var(--shadow-1)}
 .pager{display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:20px}
 .content-status{min-height:20px}
-.code-badge{flex-shrink:0;padding:10px 12px;border-radius:var(--r-sm);background:#9D8CFF2E;color:var(--lilac);font:700 13px/1 var(--font-mono);letter-spacing:.08em}
+.code-badge{flex-shrink:0;padding:10px 12px;border-radius:var(--r-sm);background:#2F5FFF2E;color:var(--lilac);font:700 13px/1 var(--font-mono);letter-spacing:.08em}
 .path-line{display:inline-block;margin:-8px 0 16px;padding:8px 14px;border-radius:var(--r-pill);background:var(--bg-2);color:var(--muted);font:13px var(--font-mono);overflow-wrap:anywhere}
 .badge.good{white-space:nowrap}
 /* Profile & alts */
@@ -35,12 +35,12 @@
 .profile-avatar{width:104px;height:104px;padding:4px;border-radius:50%;background:var(--candy);font-size:38px;overflow:hidden}
 .profile-avatar img{width:100%;height:100%;border-radius:50%;object-fit:cover}
 .profile-top .row-actions{justify-content:flex-start;margin-top:14px}
-.active-alt{display:flex;align-items:center;gap:18px;background:linear-gradient(120deg,#9D8CFF26,#FF5FB01F 60%,transparent),var(--surface-1)}
+.active-alt{display:flex;align-items:center;gap:18px;background:linear-gradient(120deg,#2F5FFF26,#3B8BFF1F 60%,transparent),var(--surface-1)}
 /* Chat */
 .chat-body{display:flex;flex-direction:column;height:calc(100vh - 370px);min-height:280px}
 .chat-list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:6px}
 .chat-message{display:flex;gap:12px;max-width:82%;padding:12px 16px;border-radius:var(--r-md) var(--r-md) var(--r-md) 8px;background:var(--surface-1)}
-.chat-message.mine{align-self:flex-end;border-radius:var(--r-md) var(--r-md) 8px var(--r-md);background:#C6FF3D1A}
+.chat-message.mine{align-self:flex-end;border-radius:var(--r-md) var(--r-md) 8px var(--r-md);background:#4FD2FF1A}
 .chat-message.mine strong{color:var(--lime)}
 .chat-meta{display:flex;justify-content:space-between;gap:16px;font-size:14px}
 .chat-meta .small{font-size:12px}
@@ -51,9 +51,9 @@
 .name-row{display:flex;align-items:center;gap:8px}
 .presence{width:9px;height:9px;flex-shrink:0;border-radius:50%;background:var(--faint)}
 .presence.online{background:var(--ok);box-shadow:0 0 0 3px #5BE89A2E}
-.presence.in-game{background:var(--pink);box-shadow:0 0 0 3px #FF5FB02E}
+.presence.in-game{background:var(--pink);box-shadow:0 0 0 3px #3B8BFF2E}
 /* Dialogs & config editor */
-.overlay{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:#0A0714A6;backdrop-filter:blur(4px);animation:fade .2s var(--ease)}
+.overlay{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:#050A14A6;backdrop-filter:blur(4px);animation:fade .2s var(--ease)}
 @keyframes fade{from{opacity:0}}
 .dialog{width:min(500px,100%);max-height:calc(100vh - 48px);overflow:auto;padding:28px;border-radius:var(--r-lg);background:var(--surface-1);box-shadow:inset 0 1px 0 #ffffff12,var(--shadow-2);animation:pop .36s var(--spring)}
 @keyframes pop{from{opacity:0;transform:translateY(12px) scale(.97)}}
@@ -84,13 +84,13 @@
 .setting-control .check-label.inline{min-height:28px;margin:0 12px 0 0;font-size:14px}
 .json-cell{min-height:40px;height:40px;font:12px var(--font-mono)}
 .key-chip{min-width:90px;height:36px;padding:0 12px;border-radius:var(--r-pill);background:var(--surface-3);color:var(--lime);font:700 12px var(--font-mono);transition:background .18s var(--ease)}
-.key-chip:hover{background:#3B3260}
+.key-chip:hover{background:#2B3C64}
 .type-select{width:auto;height:36px;min-height:36px;margin:0;padding:0 34px 0 14px;border-radius:var(--r-pill);font-size:13px}
 .swatch{flex-shrink:0;width:28px;height:28px;border-radius:50%}
 .visually-hidden{position:fixed;left:-9999px;opacity:0}
 /* Console, banners */
 .console-output{max-height:none;height:calc(100vh - 290px);min-height:280px;font-size:12px}
-.update-banner{display:flex;align-items:center;gap:16px;margin:12px 16px 0;padding:10px 10px 10px 22px;border-radius:var(--r-pill);background:linear-gradient(120deg,#9D8CFF33,#FF5FB033);color:var(--text);font-size:14px;font-weight:600}
+.update-banner{display:flex;align-items:center;gap:16px;margin:12px 16px 0;padding:10px 10px 10px 22px;border-radius:var(--r-pill);background:linear-gradient(120deg,#2F5FFF33,#3B8BFF33);color:var(--text);font-size:14px;font-weight:600}
 .update-banner>span{flex:1}
 .update-banner .text-button{width:36px;height:36px;justify-content:center;padding:0;border-radius:50%;font-size:18px;color:var(--text)}
 .signin-card p{margin:8px 0 16px}
@@ -98,14 +98,14 @@
 .locked-card p{max-width:460px;margin:8px auto 22px}
 /* Optional animated background (Python "animated_background"): slow candy blobs. */
 @keyframes drift{0%,100%{background-position:0% 0%}50%{background-position:100% 60%}}
-body.animated-bg main{background:radial-gradient(900px 520px at 15% 10%,#9D8CFF1F,transparent 60%),radial-gradient(800px 480px at 90% 85%,#FF5FB01A,transparent 60%);background-size:160% 160%;animation:drift 18s ease-in-out infinite}
+body.animated-bg main{background:radial-gradient(900px 520px at 15% 10%,#2F5FFF1F,transparent 60%),radial-gradient(800px 480px at 90% 85%,#3B8BFF1A,transparent 60%);background-size:160% 160%;animation:drift 18s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){body.animated-bg main{animation:none}}
 @media(max-width:1100px){.item-card{flex-wrap:wrap}.row-actions{width:100%;justify-content:flex-start}.setting-row{grid-template-columns:1fr}.chat-message{max-width:100%}}
 /* Email code + two-factor */
 .code-panel h2{font-size:28px}.code-panel>p{margin:8px 0 22px;font-size:14px}.code-panel .full-width{margin-top:20px}
 .code-input{font:700 22px/1 var(--font-mono)!important;letter-spacing:.3em;text-align:center}
 .row-actions.start{justify-content:flex-start;margin-top:16px}
-.factor-step{background:linear-gradient(120deg,#9D8CFF2E,#FF5FB024 60%,transparent),var(--surface-1)}
+.factor-step{background:linear-gradient(120deg,#2F5FFF2E,#3B8BFF24 60%,transparent),var(--surface-1)}
 .factor-step h2{margin-bottom:12px}
 .factor-box{margin-top:12px}.factor-box .input-actions{max-width:460px}.factor-box .input-actions .code-input{margin-top:0}
 .factor-box>.button{margin-top:10px}
