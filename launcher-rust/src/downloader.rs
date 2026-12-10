@@ -2760,64 +2760,63 @@ pub struct UpdateInfo {
     pub sha256: Option<String>,
 }
 
-fn launcher_from(
-    manifest: Option<&Manifest>,
-    release: Option<&Release>,
-    current: &str,
-) -> Option<UpdateInfo> {
-    if let Some(l) = manifest.and_then(|m| m.launcher.as_ref()) {
-        if is_newer_version(&l.version, current) && checked_url(&l.url).is_ok() {
-            return Some(UpdateInfo {
-                version: l.version.clone(),
-                url: l.url.clone(),
-                size: l.size,
-                sha1: l.sha1.clone(),
-                sha256: None,
-            });
-        }
-    }
-    let release = release?;
-    if !is_newer_version(&release.tag_name, current) {
-        return None;
-    }
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == "Lunarix Launcher.exe" || a.name == "Lunarix.Launcher.exe")?;
-    Some(UpdateInfo {
-        version: release.tag_name.clone(),
-        url: if asset.browser_download_url.is_empty() {
-            asset.url.clone()
-        } else {
-            asset.browser_download_url.clone()
-        },
-        size: asset.size,
-        sha1: None,
-        sha256: asset
-            .digest
-            .as_deref()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(str::to_owned),
-    })
+/// The launcher and game have independent releases. Only the immutable
+/// manifest contract may select an executable; `/releases/latest` is for JARs.
+fn valid_launcher_info(info: &UpdateInfo) -> bool {
+    let parts: Vec<_> = info.version.split('.').collect();
+    let stable = parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
+    let hash = |value: &Option<String>, length| {
+        value
+            .as_ref()
+            .is_none_or(|s| s.len() == length && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    };
+    stable
+        && info.url
+            == format!(
+            "https://github.com/SoSohik/lunarix-client/releases/download/v{}/Lunarix.Launcher.exe",
+            info.version
+        )
+        && info.size > 0
+        && (info.sha1.is_some() || info.sha256.is_some())
+        && hash(&info.sha1, 40)
+        && hash(&info.sha256, 64)
+}
+
+fn launcher_from(manifest: Option<&Manifest>, current: &str) -> Option<UpdateInfo> {
+    let l = manifest?.launcher.as_ref()?;
+    let sha256 = match l.extra.get("sha256") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) | None => None,
+        _ => return None,
+    };
+    let info = UpdateInfo {
+        version: l.version.clone(),
+        url: l.url.clone(),
+        size: l.size,
+        sha1: l.sha1.clone(),
+        sha256,
+    };
+    (valid_launcher_info(&info) && is_newer_version(&info.version, current)).then_some(info)
 }
 
 pub async fn check_launcher_update(current: &str) -> Result<Option<UpdateInfo>> {
     let client = transport()?;
     let cancel = AtomicBool::new(false);
-    let manifest = manifest_with(&client, &cancel).await.ok();
-    if let Some(info) = launcher_from(manifest.as_ref(), None, current) {
-        return Ok(Some(info));
-    }
-    let release = latest_release(&client, &cancel).await.ok();
-    Ok(launcher_from(None, release.as_ref(), current))
+    // A missing/invalid manifest is not permission to select an unrelated exe.
+    let manifest = manifest_with(&client, &cancel).await?;
+    Ok(launcher_from(Some(&manifest), current))
 }
 
 /// Download a launcher update fully in memory, verified by SHA-256 or SHA-1.
 /// An update without any published hash is refused (no unsigned swaps).
 pub async fn download_launcher_update(info: &UpdateInfo) -> Result<Vec<u8>> {
+    ensure!(valid_launcher_info(info), "Некоректний контракт оновлення");
     ensure!(
-        info.sha256.is_some() || info.sha1.is_some(),
-        "Оновлення без контрольної суми не встановлюється автоматично"
+        is_newer_version(&info.version, env!("CARGO_PKG_VERSION")),
+        "Версія оновлення не новіша за поточну"
     );
     let data = bytes(
         &transport()?,
@@ -2826,24 +2825,30 @@ pub async fn download_launcher_update(info: &UpdateInfo) -> Result<Vec<u8>> {
         &AtomicBool::new(false),
     )
     .await?;
+    verify_launcher_bytes(info, &data)?;
+    Ok(data)
+}
+
+fn verify_launcher_bytes(info: &UpdateInfo, data: &[u8]) -> Result<()> {
+    ensure!(valid_launcher_info(info), "Некоректний контракт оновлення");
     ensure!(data.starts_with(b"MZ"), "Файл оновлення не є Windows exe");
     ensure!(
-        info.size == 0 || data.len() as u64 == info.size,
+        data.len() as u64 == info.size,
         "Розмір оновлення не збігається"
     );
     if let Some(expected) = &info.sha256 {
         ensure!(
-            format!("{:x}", Sha256::digest(&data)).eq_ignore_ascii_case(expected),
+            format!("{:x}", Sha256::digest(data)).eq_ignore_ascii_case(expected),
             "Помилка цілісності файлу оновлення (SHA-256)"
         );
     }
     if let Some(expected) = &info.sha1 {
         ensure!(
-            format!("{:x}", Sha1::digest(&data)).eq_ignore_ascii_case(expected),
+            format!("{:x}", Sha1::digest(data)).eq_ignore_ascii_case(expected),
             "Помилка цілісності файлу оновлення (SHA-1 mismatch)"
         );
     }
-    Ok(data)
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2973,24 +2978,72 @@ mod update_tests {
         assert!(!is_newer_version("garbage", "2.3.0"));
     }
 
+    fn launcher_manifest() -> Manifest {
+        serde_json::from_value(serde_json::json!({
+            "client_version":"2.0", "minecraft_version":MC_VERSION, "fabric_loader":"0.20.1",
+            "launcher": {
+                "version":"2.4.0",
+                "url":"https://github.com/SoSohik/lunarix-client/releases/download/v2.4.0/Lunarix.Launcher.exe",
+                "size":5, "sha1":format!("{:x}", Sha1::digest(b"MZnew")),
+                "sha256":format!("{:x}", Sha256::digest(b"MZnew"))
+            }
+        })).unwrap()
+    }
+
+    #[test]
+    fn launcher_contract_rejects_stale_url_and_invalid_metadata() {
+        let original = launcher_manifest();
+        assert!(launcher_from(Some(&original), "2.3.0").is_some());
+        for url in [
+            "https://github.com/SoSohik/lunarix-client/releases/download/v2.2.1/Lunarix.Launcher.exe",
+            "https://github.com/SoSohik/lunarix-client/releases/latest/download/Lunarix.Launcher.exe",
+            "https://github.com/SoSohik/lunarix-launcher/releases/download/v2.4.0/Lunarix.Launcher.exe",
+        ] {
+            let mut m = original.clone();
+            m.launcher.as_mut().unwrap().url = url.into();
+            assert!(launcher_from(Some(&m), "2.3.0").is_none());
+        }
+        for change in ["version", "size", "sha1", "sha256", "hashless"] {
+            let mut m = original.clone();
+            let l = m.launcher.as_mut().unwrap();
+            match change {
+                "version" => l.version = "2.4.0-beta".into(),
+                "size" => l.size = 0,
+                "sha1" => l.sha1 = Some("bad".into()),
+                "sha256" => {
+                    l.extra.insert("sha256".into(), serde_json::json!(42));
+                }
+                _ => {
+                    l.sha1 = None;
+                    l.extra.remove("sha256");
+                }
+            }
+            assert!(launcher_from(Some(&m), "2.3.0").is_none(), "{change}");
+        }
+    }
+
     #[test]
     fn released_versions_never_downgrade_the_rust_launcher() {
-        let current = env!("CARGO_PKG_VERSION");
-        assert_eq!(current, "2.3.0");
-        let old = release("v2.2.1", vec![asset("Lunarix.Launcher.exe", 10, None)]);
-        assert!(launcher_from(None, Some(&old), current).is_none());
-        let same = release("v2.3.0", vec![asset("Lunarix.Launcher.exe", 10, None)]);
-        assert!(launcher_from(None, Some(&same), current).is_none());
-        let new = release(
-            "v2.4.0",
-            vec![asset(
-                "Lunarix.Launcher.exe",
-                10,
-                Some(format!("sha256:{}", "a".repeat(64))),
-            )],
-        );
-        let info = launcher_from(None, Some(&new), current).unwrap();
-        assert_eq!(info.sha256.unwrap().len(), 64);
+        let m = launcher_manifest();
+        assert!(launcher_from(Some(&m), env!("CARGO_PKG_VERSION")).is_some());
+        assert!(launcher_from(Some(&m), "2.4.0").is_none());
+        assert!(launcher_from(Some(&m), "2.5.0").is_none());
+        assert!(launcher_from(None, "2.2.1").is_none());
+    }
+
+    #[test]
+    fn downloaded_launcher_bytes_must_match_all_metadata() {
+        let info = launcher_from(Some(&launcher_manifest()), "2.3.0").unwrap();
+        assert!(verify_launcher_bytes(&info, b"MZnew").is_ok());
+        for data in [b"MZold".as_slice(), b"MZtruncated", b"<html"] {
+            assert!(verify_launcher_bytes(&info, data).is_err());
+        }
+        let mut wrong_sha256 = info.clone();
+        wrong_sha256.sha256 = Some("0".repeat(64));
+        assert!(verify_launcher_bytes(&wrong_sha256, b"MZnew").is_err());
+        let mut wrong_sha1 = info;
+        wrong_sha1.sha1 = Some("0".repeat(40));
+        assert!(verify_launcher_bytes(&wrong_sha1, b"MZnew").is_err());
     }
 
     #[test]

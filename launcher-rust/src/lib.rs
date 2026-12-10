@@ -424,6 +424,8 @@ fn cleanup_update_leftovers() {
     for name in [
         "Lunarix Launcher.exe.old",
         "Lunarix Launcher.exe.new",
+        "Lunarix.Launcher.exe.old",
+        "Lunarix.Launcher.exe.new",
         "_lunarix_updater.bat",
     ] {
         targets.push(dir.join(name));

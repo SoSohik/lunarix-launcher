@@ -528,16 +528,107 @@ pub(crate) async fn launcher_update_apply(
 }
 
 fn swap_executable(current: &Path, data: &[u8]) -> anyhow::Result<()> {
-    let new = current.with_extension("exe.new");
-    let old = current.with_extension("exe.old");
-    std::fs::write(&new, data)?;
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(current, &old)?;
-    if let Err(e) = std::fs::rename(&new, current) {
-        let _ = std::fs::rename(&old, current);
-        return Err(anyhow!("Не вдалося замінити лаунчер: {e}"));
+    let mut paths = vec![current.to_path_buf()];
+    let dir = current
+        .parent()
+        .ok_or_else(|| anyhow!("Missing executable directory"))?;
+    // Existing shortcuts may target either historic spelling. Do not leave one
+    // of those files stale, and never create or scan arbitrary executable names.
+    for name in ["Lunarix Launcher.exe", "Lunarix.Launcher.exe"] {
+        let path = dir.join(name);
+        let same = |p: &std::path::PathBuf| {
+            if cfg!(windows) {
+                p.to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+            } else {
+                p == &path
+            }
+        };
+        if path.exists() && !paths.iter().any(same) {
+            paths.push(path);
+        }
+    }
+    let mut moved: Vec<std::path::PathBuf> = Vec::new();
+    let result = (|| -> anyhow::Result<()> {
+        for path in &paths {
+            anyhow::ensure!(path.is_file(), "Launcher path is not a file");
+            let new = path.with_extension("exe.new");
+            let old = path.with_extension("exe.old");
+            std::fs::write(&new, data)?;
+            if old.exists() {
+                std::fs::remove_file(&old)?;
+            }
+            std::fs::rename(path, &old)?;
+            moved.push(path.clone());
+            std::fs::rename(&new, path)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let mut failed = Vec::new();
+        for path in moved.iter().rev() {
+            // Windows rename does not replace an existing destination.
+            if path.exists() && std::fs::remove_file(path).is_err() {
+                failed.push(path.display().to_string());
+                continue;
+            }
+            if std::fs::rename(path.with_extension("exe.old"), path).is_err() {
+                failed.push(path.display().to_string());
+            }
+        }
+        for path in &paths {
+            let _ = std::fs::remove_file(path.with_extension("exe.new"));
+        }
+        return Err(anyhow!(
+            "Не вдалося замінити лаунчер: {e}; rollback failures: {failed:?}"
+        ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod update_swap_tests {
+    use super::*;
+
+    #[test]
+    fn swap_updates_invoked_exe_and_both_existing_shortcut_names() {
+        let dir = std::env::temp_dir().join(format!("lunarix-оновлення-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("renamed.exe");
+        for name in [
+            "renamed.exe",
+            "Lunarix Launcher.exe",
+            "Lunarix.Launcher.exe",
+        ] {
+            std::fs::write(dir.join(name), b"MZold").unwrap();
+        }
+        swap_executable(&current, b"MZnew").unwrap();
+        for name in [
+            "renamed.exe",
+            "Lunarix Launcher.exe",
+            "Lunarix.Launcher.exe",
+        ] {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"MZnew");
+            assert_eq!(
+                std::fs::read(dir.join(name).with_extension("exe.old")).unwrap(),
+                b"MZold"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn alias_failure_restores_previous_executable() {
+        let dir = std::env::temp_dir().join(format!("lunarix-swap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("renamed.exe");
+        std::fs::write(&current, b"MZold").unwrap();
+        std::fs::create_dir(dir.join("Lunarix Launcher.exe")).unwrap();
+        assert!(swap_executable(&current, b"MZnew").is_err());
+        assert_eq!(std::fs::read(&current).unwrap(), b"MZold");
+        assert!(!current.with_extension("exe.new").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tauri::command]

@@ -611,35 +611,42 @@ def is_newer_version(remote, current):
     except Exception:
         return False
 
+def valid_launcher_update(info):
+    """One immutable launcher release, not the game's unrelated latest release."""
+    import re
+    if not isinstance(info, dict):
+        return False
+    version = info.get("version", "")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        return False
+    expected_url = (
+        "https://github.com/SoSohik/lunarix-client/releases/download/"
+        f"v{version}/Lunarix.Launcher.exe"
+    )
+    if info.get("url") != expected_url:
+        return False
+    size = info.get("size")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        return False
+    for field, length in (("sha1", 40), ("sha256", 64)):
+        value = info.get(field)
+        if value is not None and (not isinstance(value, str) or
+                                  not re.fullmatch(rf"[0-9a-fA-F]{{{length}}}", value)):
+            return False
+    return bool(info.get("sha1") or info.get("sha256"))
+
+
 def check_launcher_update(current_version=LAUNCHER_VERSION):
-    """
-    Перевіряє наявність новішої версії самого лаунчера через manifest.json або GitHub Releases.
-    Повертає (has_update: bool, update_info: dict) ТІЛЬКИ якщо знайдено вищу версію.
-    """
+    """The launcher manifest is authoritative; never infer it from the game tag."""
     try:
         manifest = fetch_remote_manifest()
-        launcher_info = manifest.get("launcher") if manifest else None
-
-        if launcher_info:
-            remote_version = launcher_info.get("version", "")
-            if remote_version and is_newer_version(remote_version, current_version):
-                return True, launcher_info
-
-        rel = get_latest_github_release()
-        if rel:
-            tag_name = rel.get("tag_name", "")
-            if is_newer_version(tag_name, current_version):
-                for asset in rel.get("assets", []):
-                    if asset.get("name") in ("Lunarix Launcher.exe", "Lunarix.Launcher.exe"):
-                        return True, {
-                            "version": tag_name,
-                            "url": asset.get("url"),
-                            "size": asset.get("size", 0),
-                            "filename": "Lunarix Launcher.exe"
-                        }
+        info = manifest.get("launcher") if manifest else None
+        if valid_launcher_update(info) and is_newer_version(info["version"], current_version):
+            return True, info
     except Exception as e:
         print(f"[Launcher Update Check] Error: {e}")
     return False, None
+
 
 def check_client_update(game_dir):
     """
@@ -735,33 +742,32 @@ def apply_launcher_update(update_info, progress_cb=None):
     exe_dir = os.path.dirname(current_exe)
     new_exe = os.path.join(exe_dir, "Lunarix Launcher.exe.new")
 
-    asset_url = update_info.get("url")
-    expected_size = update_info.get("size", 0)
-
-    if not asset_url:
-        rel = get_latest_github_release()
-        if rel:
-            for asset in rel.get("assets", []):
-                if asset.get("name") == "Lunarix Launcher.exe":
-                    asset_url = asset.get("url")
-                    expected_size = asset.get("size", 0)
-                    break
-
-    if not asset_url:
-        raise ValueError("Не знайдено посилання на оновлення лаунчера.")
+    if not valid_launcher_update(update_info):
+        raise ValueError("Некоректний контракт оновлення лаунчера.")
+    if not is_newer_version(update_info["version"], LAUNCHER_VERSION):
+        raise ValueError("Версія оновлення не новіша за поточну.")
 
     if progress_cb:
         progress_cb(0.1, "Завантаження оновлення лаунчера...")
-
-    download_github_asset(asset_url, new_exe, progress_cb=progress_cb, expected_size=expected_size)
-
-    expected_sha1 = update_info.get("sha1")
-    if expected_sha1:
-        dl_sha1 = get_sha1(new_exe)
-        if dl_sha1 and dl_sha1.lower() != expected_sha1.lower():
-            if os.path.exists(new_exe):
-                os.remove(new_exe)
-            raise ValueError("Помилка цілісності файлу оновлення (SHA-1 mismatch)")
+    download_github_asset(
+        update_info["url"], new_exe, progress_cb=progress_cb,
+        expected_size=update_info["size"]
+    )
+    try:
+        if os.path.getsize(new_exe) != update_info["size"]:
+            raise ValueError("Розмір оновлення не збігається")
+        with open(new_exe, "rb") as file:
+            data = file.read()
+        if not data.startswith(b"MZ"):
+            raise ValueError("Файл оновлення не є Windows exe")
+        for algorithm in ("sha1", "sha256"):
+            expected = update_info.get(algorithm)
+            if expected and hashlib.new(algorithm, data).hexdigest() != expected.lower():
+                raise ValueError(f"Помилка цілісності файлу оновлення ({algorithm})")
+    except Exception:
+        if os.path.exists(new_exe):
+            os.remove(new_exe)
+        raise
 
     if progress_cb:
         progress_cb(1.0, "Оновлення встановлено. Перезапуск...")
