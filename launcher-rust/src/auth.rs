@@ -1397,6 +1397,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn social_stops_after_second_401_without_another_refresh() {
+        use crate::social_contract::{Action, RPC_PATH as SOCIAL};
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::error(SOCIAL, 401, json!({"code":"PGRST301"})),
+            Reply::ok(REFRESH_PATH, session("rotated-jwt", "rotated-refresh")),
+            Reply::error(SOCIAL, 401, json!({"message":"private server details"})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        manager.state.lock().await.session =
+            Some(Session::parse(session("expired-jwt", "refresh")).unwrap());
+        assert_eq!(
+            manager
+                .social_rpc(Action::Send("Comet".into()))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "social:not_authenticated"
+        );
+        assert_eq!(server.finish().await.len(), 3);
+        assert!(!temp.cache().exists()); // memory-only sessions stay memory-only
+    }
+
+    #[tokio::test]
+    async fn social_failed_refresh_does_not_replay_or_fall_back_to_anon() {
+        use crate::social_contract::{Action, RPC_PATH as SOCIAL};
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::error(SOCIAL, 401, json!({"code":"PGRST301"})),
+            Reply::error(REFRESH_PATH, 400, json!({"error":"invalid_grant"})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        manager.state.lock().await.session =
+            Some(Session::parse(session("expired-jwt", "expired-refresh")).unwrap());
+        assert_eq!(
+            manager
+                .social_rpc(Action::Send("Comet".into()))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "social:not_authenticated"
+        );
+        let requests = server.finish().await;
+        assert_eq!(requests.len(), 2); // failed rotation must not replay the write
+        assert!(requests[0]
+            .headers
+            .to_lowercase()
+            .contains("authorization: bearer expired-jwt"));
+        // A fresh signed-out manager must fail locally, not use the anon role.
+        let mut signed_out = AuthManager::new(temp.cache());
+        signed_out.base_url = "http://127.0.0.1:9".into();
+        assert_eq!(
+            signed_out
+                .social_rpc(Action::Overview)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "social:not_authenticated"
+        );
+    }
+
+    #[tokio::test]
     async fn social_never_replays_uncertain_writes_or_leaks_raw_errors() {
         use crate::social_contract::{Action, RPC_PATH as SOCIAL};
         for (status, body, expected) in [
