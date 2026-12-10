@@ -393,6 +393,55 @@ pub fn pack_file_name(name: &str) -> String {
     format!("{base}.zip")
 }
 
+/// Site loadout row → the game's `cosmetics.json` (`{"CAPE": 3, "HAT": 12}`):
+/// drops `updated_at` (site revision) and anything that is not `TYPE: index >= 0`.
+pub fn loadout_from_rows(rows: &Value) -> Option<Map<String, Value>> {
+    let content = rows.as_array()?.first()?.get("content")?;
+    let parsed;
+    let content = match content {
+        Value::String(raw) => {
+            parsed = serde_json::from_str::<Value>(raw).ok()?;
+            &parsed
+        }
+        other => other,
+    };
+    let mut out = Map::new();
+    for (key, value) in content.as_object()? {
+        let valid_key = key != "updated_at"
+            && (1..=32).contains(&key.len())
+            && key.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+        if !valid_key {
+            continue;
+        }
+        if let Some(index) = value.as_i64().filter(|n| *n >= 0) {
+            out.insert(key.clone(), json!(index));
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod loadout_tests {
+    use super::*;
+
+    #[test]
+    fn loadout_keeps_only_game_slots() {
+        let rows = json!([{ "content": { "CAPE": 3, "HAT": 58, "updated_at": 1797000000, "WINGS": -1, "bad key": 1, "PET": "x" } }]);
+        let out = loadout_from_rows(&rows).unwrap();
+        assert_eq!(Value::Object(out), json!({ "CAPE": 3, "HAT": 58 }));
+    }
+
+    #[test]
+    fn loadout_accepts_string_content_and_missing_row() {
+        let rows = json!([{ "content": "{\"CAPE\":1,\"updated_at\":5}" }]);
+        assert_eq!(
+            Value::Object(loadout_from_rows(&rows).unwrap()),
+            json!({ "CAPE": 1 })
+        );
+        assert!(loadout_from_rows(&json!([])).is_none());
+    }
+}
+
 // ── Network layer ────────────────────────────────────────────────────────────
 
 impl Default for Social {
@@ -629,9 +678,13 @@ impl Social {
     pub async fn friends(&self, me: &str) -> Result<FriendsData> {
         let me = validate_user(me)?;
         let q = quoted(&me);
+        // Same public directory as the website search: `profiles`, never legacy `accounts`
+        // (which still lists deleted/old nicknames and exposes private columns).
         let users_q = [
-            ("select", "username,created_at".to_string()),
-            ("order", "created_at.desc".to_string()),
+            ("select", "username".to_string()),
+            ("username", "not.is.null".to_string()),
+            ("order", "username.asc".to_string()),
+            ("limit", "1000".to_string()),
         ];
         let accepted_q = [
             ("status", "eq.accepted".to_string()),
@@ -649,7 +702,7 @@ impl Social {
             ("select", "id,receiver,created_at".to_string()),
         ];
         let (users, accepted, incoming, outgoing, presence) = tokio::join!(
-            self.get("accounts", &users_q),
+            self.get("profiles", &users_q),
             self.get("friend_requests", &accepted_q),
             self.get("friend_requests", &incoming_q),
             self.get("friend_requests", &outgoing_q),
@@ -758,6 +811,25 @@ impl Social {
         )
         .await?;
         Ok(())
+    }
+
+    /// Cosmetics chosen on the website: `cloud_configs` row
+    /// `COSMETICS_<UPPER(nick)>` (see lunarix-site `docs/LAUNCHER_SHARED_DATA.md`).
+    /// `Ok(None)` = nothing saved yet, keep the game's local file as is.
+    pub async fn cosmetic_loadout(&self, username: &str) -> Result<Option<Map<String, Value>>> {
+        let me = validate_user(username)?;
+        let rows = self
+            .get(
+                "cloud_configs",
+                &[
+                    ("id", format!("eq.COSMETICS_{}", me.to_uppercase())),
+                    ("name", "eq.cosmetic_loadout".into()),
+                    ("select", "content".into()),
+                    ("limit", "1".into()),
+                ],
+            )
+            .await?;
+        Ok(loadout_from_rows(&rows))
     }
 
     // Community resource packs

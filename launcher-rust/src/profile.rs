@@ -100,6 +100,52 @@ pub fn export(data_dir: &Path, settings: &Settings) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Where the client may already keep its worn cosmetics; the first existing
+/// file is replaced, otherwise `lunarix/cosmetics.json` (next to `lunarix/profile`).
+pub const COSMETICS_FILES: &[&str] = &[
+    "config/cosmetics.json",
+    "lunarix/cosmetics.json",
+    "config/lunarix/cosmetics.json",
+    "cosmetics.json",
+];
+
+/// The shipped client (`ConfigManager.java`) ignores `game_dir` and reads its
+/// config from the fixed legacy folder, so the loadout has to land there too.
+pub const LEGACY_COSMETICS_FILE: &str = "C:/lunarix/client1_21_11/config/cosmetics.json";
+
+/// Write the website loadout into the game's `cosmetics.json` before launch.
+pub fn write_cosmetics(
+    settings: &Settings,
+    loadout: &serde_json::Map<String, serde_json::Value>,
+) -> Result<PathBuf> {
+    let game = settings.game_dir.trim();
+    ensure!(
+        !game.is_empty() && Path::new(game).is_absolute(),
+        "Укажіть повний шлях до папки гри"
+    );
+    let root = Path::new(game);
+    let target = COSMETICS_FILES
+        .iter()
+        .map(|relative| root.join(relative))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| root.join(COSMETICS_FILES[0]));
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).context("Не вдалося створити папку косметики")?;
+    }
+    let data = serde_json::Value::Object(loadout.clone());
+    let bytes = serde_json::to_vec_pretty(&data)?;
+    config::atomic_write(&target, &bytes)?;
+
+    // Mirror into the fixed folder the shipped client actually reads.
+    let legacy = Path::new(LEGACY_COSMETICS_FILE);
+    let legacy_parent = legacy.parent();
+    if legacy != target.as_path() && legacy_parent.is_some_and(Path::is_dir) {
+        let _ = config::atomic_write(legacy, &bytes);
+    }
+
+    Ok(target)
+}
+
 // ── Alt manager (Python `load_alts`/`save_alts`) ─────────────────────────────
 
 #[derive(Debug, Serialize, PartialEq)]
