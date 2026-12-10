@@ -326,6 +326,35 @@ impl AuthManager {
         Ok(data)
     }
 
+    /// Content queue shares the social lock and exact 401-only rotation policy.
+    /// No raw tokens escape and uncertain ACK writes are never replayed.
+    pub async fn content_rpc(&self, action: crate::content_sync::ContentAction) -> Result<Value> {
+        let payload = action.payload();
+        let path = "/rest/v1/rpc/content_sync";
+        let mut state = self.state.lock().await;
+        let token = Self::token(&state).map_err(|_| anyhow!("not_authenticated"))?;
+        let mut response = self.request(path, &payload, Some(&token), None).await;
+        if matches!(&response, Err(e) if e.status == Some(StatusCode::UNAUTHORIZED)) {
+            self.rotate_locked(&mut state)
+                .await
+                .map_err(|_| anyhow!("not_authenticated"))?;
+            let token = Self::token(&state).map_err(|_| anyhow!("not_authenticated"))?;
+            response = self.request(path, &payload, Some(&token), None).await;
+        }
+        let data = response.map_err(|_| anyhow!("content_unavailable"))?;
+        anyhow::ensure!(
+            data.is_object() && data.get("error").is_none(),
+            "content_rejected"
+        );
+        if let crate::content_sync::ContentAction::Ack { .. } = action {
+            anyhow::ensure!(
+                data.get("ok").and_then(Value::as_bool) == Some(true),
+                "content_ack_rejected"
+            );
+        }
+        Ok(data)
+    }
+
     pub fn new(session_path: PathBuf) -> Self {
         Self {
             session_path,
@@ -1351,6 +1380,147 @@ mod tests {
         assert!(token_aal("garbage").is_none());
         assert!(path_id("../x").is_err());
         assert!(path_id("2b5d0c1e-aaaa-4bbb-8ccc-1234567890ab").is_ok());
+    }
+
+    #[tokio::test]
+    async fn content_rpc_preserves_jwt_rotation_and_never_replays_uncertain_ack() {
+        use crate::content_sync::ContentAction;
+        const CONTENT: &str = "/rest/v1/rpc/content_sync";
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::error(CONTENT, 401, json!({"secret":"private"})),
+            Reply::ok(
+                REFRESH_PATH,
+                session("content-new-access", "content-new-refresh"),
+            ),
+            Reply::ok(CONTENT, json!({"enabled":false})),
+            Reply::error(CONTENT, 503, json!({"secret":"private"})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        {
+            let mut state = manager.state.lock().await;
+            state.session =
+                Some(Session::parse(session("content-old-access", "content-old-refresh")).unwrap());
+            state.remember = true;
+        }
+        assert_eq!(
+            manager.content_rpc(ContentAction::Status).await.unwrap()["enabled"],
+            false
+        );
+        let error = manager
+            .content_rpc(ContentAction::Ack {
+                id: uuid::Uuid::parse_str("10000000-0000-0000-0000-000000000001").unwrap(),
+                attempt: 1,
+                installed: true,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "content_unavailable");
+        let requests = server.finish().await;
+        assert_eq!(requests.len(), 4);
+        assert_eq!(
+            requests[0].body,
+            json!({"p_action":"status","p_payload":{}})
+        );
+        assert_eq!(requests[0].body, requests[2].body);
+        assert!(requests[0]
+            .headers
+            .to_lowercase()
+            .contains("bearer content-old-access"));
+        assert!(requests[2]
+            .headers
+            .to_lowercase()
+            .contains("bearer content-new-access"));
+        assert!(requests[3]
+            .headers
+            .to_lowercase()
+            .contains("bearer content-new-access"));
+        let cache = fs::read_to_string(temp.cache()).unwrap();
+        assert!(cache.contains("content-new-refresh") && !cache.contains("access"));
+    }
+
+    #[tokio::test]
+    async fn content_startup_disabled_has_no_pending_and_ack_loss_rechecks_receipt() {
+        use crate::content_sync::{startup, Target};
+        const CONTENT: &str = "/rest/v1/rpc/content_sync";
+        let temp = TempDir::new();
+        let target = Target {
+            minecraft: "1.21.11".into(),
+            loader: "fabric".into(),
+        };
+        let pending = json!({"enabled":true,"items":[{
+            "id":"10000000-0000-0000-0000-000000000001", "attempt":1,
+            "kind":"config","target":target,"files":[],
+            "document":{"schema_version":1,"name":"Fixture","minecraft":"1.21.11","loader":"fabric","mods":[],"resourcepacks":[]}
+        }]});
+        let server = MockServer::start(vec![
+            Reply::ok(CONTENT, json!({"enabled":false})),
+            Reply::ok(CONTENT, json!({"enabled":true})),
+            Reply::ok(CONTENT, pending.clone()),
+            Reply::error(CONTENT, 503, json!({"secret":"never echo"})),
+            Reply::ok(CONTENT, json!({"enabled":true})),
+            Reply::ok(CONTENT, pending),
+            Reply::ok(CONTENT, json!({"ok":true})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        manager.state.lock().await.session =
+            Some(Session::parse(session("jwt", "refresh")).unwrap());
+        let root = temp.0.join("game");
+        startup(&manager, &root, target.clone()).await.unwrap();
+        assert!(!root.exists());
+        assert!(startup(&manager, &root, target.clone()).await.is_err());
+        let receipt = root.join("lunarix-configs/10000000-0000-0000-0000-000000000001.json");
+        let before = fs::read(&receipt).unwrap();
+        startup(&manager, &root, target).await.unwrap();
+        assert_eq!(fs::read(&receipt).unwrap(), before);
+        let requests = server.finish().await;
+        assert_eq!(
+            requests[2].body,
+            json!({"p_action":"pending","p_payload":{"minecraft":"1.21.11","loader":"fabric"}})
+        );
+        assert_eq!(requests[3].body, requests[6].body);
+        assert_eq!(requests[6].body["p_payload"]["status"], "installed");
+    }
+
+    #[tokio::test]
+    async fn content_rejects_wrong_target_and_sends_only_safe_failure_code() {
+        use crate::content_sync::{startup, Target};
+        const CONTENT: &str = "/rest/v1/rpc/content_sync";
+        let temp = TempDir::new();
+        let server = MockServer::start(vec![
+            Reply::ok(CONTENT, json!({"enabled":true})),
+            Reply::ok(
+                CONTENT,
+                json!({"enabled":true,"items":[{
+                    "id":"10000000-0000-0000-0000-000000000001", "attempt":2,
+                    "kind":"mod","target":{"minecraft":"1.0","loader":"forge"},"files":[]
+                }]}),
+            ),
+            Reply::ok(CONTENT, json!({"ok":true})),
+        ])
+        .await;
+        let manager = server.manager(temp.cache());
+        manager.state.lock().await.session =
+            Some(Session::parse(session("jwt", "refresh")).unwrap());
+        let root = temp.0.join("game");
+        startup(
+            &manager,
+            &root,
+            Target {
+                minecraft: "1.21.11".into(),
+                loader: "fabric".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!root.exists());
+        let requests = server.finish().await;
+        assert_eq!(requests[2].body["p_payload"]["status"], "failed");
+        assert_eq!(requests[2].body["p_payload"]["error"], "install_rejected");
+        assert_eq!(requests[2].body["p_payload"]["attempt"], 2);
     }
 
     #[tokio::test]
