@@ -8,7 +8,7 @@
   const state = {
     bridge: false, busy: "initializing", running: false, installing: false,
     cancelRequested: false, account: null, subscription: null, settings: null,
-    client: { installed: false, version: null }, clientKnown: false,
+    client: { installed: false, version: null }, clientKnown: false, clientUpdate: null,
     manifest: null, authMode: "login", logs: [], dirty: false, unlisten: []
   };
   const text = (id, value) => { $(id).textContent = String(value ?? "—"); };
@@ -124,12 +124,17 @@
     $("client-badge").classList.toggle("good", state.clientKnown && state.client.installed);
     text("client-description", state.running ? "Гарної гри! Лаунчер дочекається завершення сесії." : state.client.installed ? `Встановлена версія: ${scalar(state.client.version)}. Можна починати.` : "Лаунчер завантажить необхідні файли у папку гри.");
     // Manifest client_version is not the GitHub release tag. Never compare them.
-    const playLabel = state.running ? "Гра запущена" : state.busy === "launch" ? "Запускаємо…" : state.installing ? "Встановлення…" : !state.clientKnown ? "Перевір стан клієнта" : state.client.installed ? "Грати" : "Встановити клієнт";
+    const update = state.clientKnown && state.client.installed && state.clientUpdate?.available === true ? state.clientUpdate : null;
+    const playLabel = state.running ? "Гра запущена" : state.busy === "launch" ? "Запускаємо…" : state.installing ? "Встановлення…" : !state.clientKnown ? "Перевір стан клієнта" : update ? "Оновити й грати" : state.client.installed ? "Грати" : "Встановити клієнт";
     text("play-label", playLabel);
+    $("update-button").hidden = !update;
+    $("update-button").disabled = disabled || !active || state.dirty;
+    if (update) {
+      text("update-label", `Оновити до ${scalar(update.version, "нової версії")}`);
+      $("update-button").title = `Доступне оновлення клієнта: ${scalar(update.version)}`;
+    }
     $("play-button").disabled = disabled || !active || !state.clientKnown || state.dirty;
-    $("update-client").hidden = !state.clientKnown || !state.client.installed;
-    $("update-client").disabled = disabled || !active || state.dirty;
-    text("launch-hint", banned() ? banText() : needsSecondFactor() ? "Підтвердь вхід кодом двофакторного захисту у вкладці «Акаунт»." : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
+    text("launch-hint", banned() ? banText() : needsSecondFactor() ? "Підтвердь вхід кодом двофакторного захисту у вкладці «Акаунт»." : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? update ? `Доступне оновлення клієнта ${scalar(update.version)}. Онови, щоб грати на актуальній версії.` : state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
     text("access-title", banned() ? "Акаунт заблоковано" : !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
     text("access-description", banned() ? banText() : !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
     text("access-action", state.account ? "Переглянути підписку →" : "Перейти до акаунта →");
@@ -170,7 +175,9 @@
     catch (error) {
       const message = stepFailure(error);
       notify(message);
-      if (kind === "install" || kind === "launch") text("progress-message", message);
+      if (kind === "install" || kind === "launch" || kind === "refresh") {
+        updateProgress({ message, percent: null });
+      }
       log("Дію не завершено. Дивись повідомлення у лаунчері.");
     }
     finally {
@@ -180,6 +187,9 @@
       if (!$("page-account").hidden) {
         if (kind === "logout" && !state.account) authForm.elements.email.focus();
         if ((kind === "login" || kind === "signup") && state.account) { $("account-name").tabIndex = -1; $("account-name").focus(); }
+      }
+      if (kind === "refresh") {
+        text("progress-detail", "Подробиці — у журналі роботи.");
       }
     }
   }
@@ -218,6 +228,16 @@
     if (!value || typeof value.installed !== "boolean") throw new Error("invalid client status");
     state.client = value;
     state.clientKnown = true;
+  }
+  // Patch notice on the play row: an installed client can be out of date.
+  async function readClientUpdate() {
+    state.clientUpdate = null;
+    if (!state.clientKnown || !state.client.installed) return;
+    try {
+      const value = await invoke("client_update_check");
+      state.clientUpdate = value && value.available === true ? value : null;
+      if (state.clientUpdate) log(`Доступне оновлення клієнта: ${scalar(state.clientUpdate.version)}`);
+    } catch { /* offline: keep the plain play button */ }
   }
   async function subscription() {
     state.subscription = null; // Fail closed, including a rejected refresh.
@@ -258,33 +278,43 @@
   }
   async function play(forceInstall = false) {
     if (locked() || !entitled() || !state.clientKnown || state.dirty) return;
-    const install = forceInstall || !state.client.installed;
-    await operation(install ? "install" : "launch", async () => {
+    // "Грати" with a pending client update installs it first, then launches.
+    const pendingUpdate = !forceInstall && state.client.installed && state.clientUpdate?.available === true;
+    const install = forceInstall || !state.client.installed || pendingUpdate;
+    const launchAfter = !forceInstall && state.client.installed;
+    await operation(install && !launchAfter ? "install" : "launch", async () => {
       await subscription();
       if (!entitled()) { tab("account"); throw new Error("subscription inactive"); }
+      let cancelled = false;
       if (install) {
         state.installing = true;
         state.cancelRequested = false;
         render();
-        updateProgress({ message: "Готуємо встановлення…", percent: 0 });
+        updateProgress({ message: pendingUpdate ? "Оновлюємо клієнт…" : "Готуємо встановлення…", percent: 0 });
         try {
           const result = await invoke("install_client");
           log(`Встановлення завершено. Версія: ${scalar(result?.version)}.`);
-          notify("Клієнт встановлено. Можна починати гру.", true);
           updateProgress({ message: "Встановлення завершено", percent: 100 });
         } finally {
+          cancelled = state.cancelRequested;
           state.installing = false;
           state.cancelRequested = false;
           // Re-read even after cancellation; partial files are not a ready client.
           try { await readClient(); } catch { state.clientKnown = false; }
+          // A fresh install is current: drop a stale update notice.
+          state.clientUpdate = null;
         }
-      } else {
+        if (cancelled) return;
+      }
+      if (launchAfter) {
         state.running = true;
         render();
         text("progress-message", "Гру запущено. Чекаємо завершення сесії.");
         log("Запускаємо гру.");
         try { await invoke("launch_game"); log("Ігрову сесію завершено."); text("progress-message", "Гру закрито. До нової сесії!"); }
         finally { state.running = false; }
+      } else {
+        notify("Клієнт встановлено. Можна починати гру.", true);
       }
     });
   }
@@ -330,16 +360,18 @@
   $("dismiss-notice").addEventListener("click", () => { $("notice").hidden = true; });
   $("clear-log").addEventListener("click", () => { state.logs = []; text("log-output", "Журнал очищено."); text("log-count", 0); for (const extension of extensions) extension.logged?.(state.logs); });
   $("play-button").addEventListener("click", () => play());
-  $("update-client").addEventListener("click", () => play(true));
+  $("update-button").addEventListener("click", () => play(true));
   $("open-folder").addEventListener("click", () => operation("folder", () => invoke("open_game_folder")));
   $("refresh-client").addEventListener("click", () => operation("refresh", async () => {
     const results = await Promise.allSettled([
       step("Стан клієнта", readClient()),
       step("Дані оновлень", invoke("fetch_manifest").then((manifest) => { state.manifest = manifest; }))
     ]);
+    await readClientUpdate();
     const failed = results.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
     text("progress-message", "Стан клієнта оновлено.");
+    render();
   }));
   $("cancel-install").addEventListener("click", async () => {
     if (!state.installing || state.cancelRequested) return;
@@ -490,6 +522,9 @@
     state.busy = null;
     text("progress-message", failures.length ? "Деякі дані недоступні. Спробуй оновити стан." : "Лаунчер готовий. Обери наступну дію.");
     log("Lunarix готовий до роботи.");
+    render();
+    // Patch check right away so the play row shows «Оновити» when it applies.
+    await readClientUpdate();
     render();
   }
   window.addEventListener("beforeunload", () => { for (const unlisten of state.unlisten) unlisten(); });

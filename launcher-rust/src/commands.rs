@@ -361,6 +361,16 @@ pub(crate) fn local_friend_remove(name: String) -> Res<()> {
     local_configs::remove_friend(&local_configs::client_root(), &name).map_err(error)
 }
 
+#[tauri::command]
+pub(crate) fn auto_friend_sync_get() -> bool {
+    local_configs::load_auto_sync(&local_configs::client_root())
+}
+
+#[tauri::command]
+pub(crate) fn auto_friend_sync_set(on: bool) -> Res<()> {
+    local_configs::set_auto_sync(&local_configs::client_root(), on).map_err(error)
+}
+
 // ── Mods & resource packs ────────────────────────────────────────────────────
 
 #[derive(Serialize)]

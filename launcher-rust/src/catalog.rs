@@ -186,6 +186,8 @@ const IMAGE_HOSTS: &[&str] = &[
     "mediafilez.forgecdn.net",
     "minotar.net",
     "crafatar.com",
+    // Public `avatars` bucket of the Lunarix project (site profile pictures).
+    "bgbglvqfrfswopxukdga.supabase.co",
 ];
 
 pub fn modrinth_search_url(kind: Kind, query: &str, page: u32) -> Result<Url> {

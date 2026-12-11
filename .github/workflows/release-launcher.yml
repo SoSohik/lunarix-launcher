@@ -1,0 +1,126 @@
+name: Release launcher
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версія x.y.z (вища за поточну, напр. 2.3.2)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ github.event.inputs.version }}
+      GH_TOKEN: ${{ secrets.CLIENT_REPO_TOKEN }}
+    defaults:
+      run:
+        working-directory: launcher-rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs
+        shell: pwsh
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 2.3.2" }
+          if (-not $env:GH_TOKEN) { throw "Add repository secret CLIENT_REPO_TOKEN first (fine-grained token with Contents: read+write on lunarix-client)" }
+
+      - name: Bump version in sources
+        shell: pwsh
+        run: |
+          $raw = Get-Content tauri.conf.json -Raw
+          $raw = [regex]::Replace($raw, '"version":\s*"[^"]+"', "`"version`": `"$env:VERSION`"")
+          Set-Content tauri.conf.json $raw -NoNewline
+
+          $raw = Get-Content Cargo.toml -Raw
+          $raw = [regex]::Replace($raw, '(?m)^version = "[^"]+"', "version = `"$env:VERSION`"", 1)
+          Set-Content Cargo.toml $raw -NoNewline
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rust
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy -- -D warnings
+
+      - name: cargo test
+        run: cargo test
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: cargo tauri build
+        run: cargo tauri build --no-bundle
+
+      - name: Collect exe and hashes
+        id: exe
+        shell: pwsh
+        run: |
+          $src = Get-ChildItem target/release -Filter *.exe | Where-Object { $_.Name -ne 'lunarix-launcher.exe' } | Select-Object -First 1
+          if (-not $src) {
+            $src = Get-ChildItem target/release -Filter *.exe | Select-Object -First 1
+          }
+          if (-not $src) { throw "exe not found in target/release" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item $src.FullName out/Lunarix.Launcher.exe
+          $f = Get-Item out/Lunarix.Launcher.exe
+          "size=$($f.Length)"     >> $env:GITHUB_OUTPUT
+          "sha1=$((Get-FileHash $f -Algorithm SHA1).Hash.ToLower())"   >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Output "exe: $($f.Name)  size: $($f.Length)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lunarix.Launcher-${{ github.event.inputs.version }}
+          path: launcher-rust/out/Lunarix.Launcher.exe
+
+      - name: Create release in lunarix-client
+        shell: pwsh
+        run: |
+          gh release create "v$env:VERSION" out/Lunarix.Launcher.exe `
+            --repo SoSohik/lunarix-client `
+            --title "Lunarix Launcher $env:VERSION" `
+            --notes "Автоматична збірка лаунчера $env:VERSION (Windows x64)" `
+            --latest=false
+
+      - name: Update manifest.json in lunarix-client
+        shell: bash
+        env:
+          SIZE:   ${{ steps.exe.outputs.size }}
+          SHA1:   ${{ steps.exe.outputs.sha1 }}
+          SHA256: ${{ steps.exe.outputs.sha256 }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/SoSohik/lunarix-client.git" client
+          cd client
+          python3 - <<'EOF'
+          import json, os, codecs
+          raw = open("manifest.json", "rb").read()
+          bom = raw.startswith(codecs.BOM_UTF8)
+          m = json.loads(raw.decode("utf-8-sig"))
+          v = os.environ["VERSION"]
+          l = m.setdefault("launcher", {})
+          l.update({
+              "version": v,
+              "url": f"https://github.com/SoSohik/lunarix-client/releases/download/v{v}/Lunarix.Launcher.exe",
+              "size":   int(os.environ["SIZE"]),
+              "sha1":   os.environ["SHA1"],
+              "sha256": os.environ["SHA256"],
+              "filename": l.get("filename", "Lunarix Launcher.exe"),
+          })
+          out = json.dumps(m, ensure_ascii=False, indent=2) + "\n"
+          open("manifest.json", "wb").write((codecs.BOM_UTF8 if bom else b"") + out.encode("utf-8"))
+          print("manifest updated: launcher", v)
+          EOF
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -am "manifest: launcher ${VERSION}"
+          git push

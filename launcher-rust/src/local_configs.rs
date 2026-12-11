@@ -234,6 +234,24 @@ pub fn remove_friend(root: &Path, name: &str) -> Result<()> {
     save_friends(root, &list)
 }
 
+pub fn auto_sync_file(root: &Path) -> PathBuf {
+    root.join("auto_friend_sync.json")
+}
+
+/// Whether the game client should add Lunarix friends to friends.json on its own.
+pub fn load_auto_sync(root: &Path) -> bool {
+    std::fs::read(auto_sync_file(root))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<bool>(&b).ok())
+        .unwrap_or(false)
+}
+
+pub fn set_auto_sync(root: &Path, on: bool) -> Result<()> {
+    std::fs::create_dir_all(root).context("Не вдалося створити папку клієнта")?;
+    config::atomic_write(&auto_sync_file(root), &serde_json::to_vec(&on)?)
+        .context("Не вдалося зберегти auto_friend_sync.json")
+}
+
 fn save_friends(root: &Path, list: &[String]) -> Result<()> {
     std::fs::create_dir_all(root).context("Не вдалося створити папку клієнта")?;
     config::atomic_write(&friends_file(root), &serde_json::to_vec_pretty(list)?)
