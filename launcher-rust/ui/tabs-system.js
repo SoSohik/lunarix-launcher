@@ -113,7 +113,8 @@
     try {
       const update = await api.invoke("client_update_check");
       if (update?.available) {
-        showBanner(`Доступне оновлення клієнта (${update.version})!`, () => document.getElementById("update-client").click(), "Оновити клієнт");
+        api.state.clientUpdate = update;
+        api.render();
         api.log(`Доступне оновлення клієнта: ${update.version}`);
       }
     } catch { /* not fatal */ }

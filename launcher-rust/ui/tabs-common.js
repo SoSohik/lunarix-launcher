@@ -47,18 +47,26 @@
   };
   const initials = (name) => String(name || "?").trim().charAt(0).toUpperCase() || "?";
   const heads = new Map();
-  // Avatar with a letter placeholder; skin heads load lazily and are cached.
-  ui.head = (api, username, size = 36) => {
+  // Avatar with a letter placeholder. A Lunarix profile picture has priority,
+  // while the Minecraft skin is used only when the profile has no picture.
+  ui.head = (api, username, size = 36, photo = null) => {
     const box = ui.el("span", { class: "head", "aria-hidden": "true", text: initials(username) });
     box.style.width = box.style.height = `${size}px`; // CSSOM, allowed by the CSP
     const key = String(username || "").toLowerCase();
-    if (!/^[a-z0-9_]{1,32}$/.test(key) || !api.state.bridge) return box;
-    if (!heads.has(key)) heads.set(key, api.invoke("skin_head", { username }).catch(() => null));
-    heads.get(key).then((url) => {
-      if (typeof url === "string" && url.startsWith("data:image/")) {
-        ui.clear(box).append(ui.el("img", { src: url, alt: "", width: size, height: size }));
-      }
-    });
+    if (!api.state.bridge) return box;
+    const show = (url) => {
+      if (typeof url !== "string" || !url.startsWith("data:image/")) return false;
+      ui.clear(box).append(ui.el("img", { src: url, alt: "", width: size, height: size }));
+      return true;
+    };
+    const skin = () => {
+      if (!/^[a-z0-9_]{1,32}$/.test(key)) return;
+      if (!heads.has(key)) heads.set(key, api.invoke("skin_head", { username }).catch(() => null));
+      heads.get(key).then(show);
+    };
+    if (typeof photo === "string" && photo.startsWith("https://")) {
+      api.invoke("catalog_image", { url: photo }).then(show).catch(() => {});
+    } else skin();
     return box;
   };
   ui.icon = (api, url, size = 40) => {

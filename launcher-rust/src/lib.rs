@@ -545,6 +545,8 @@ pub fn run() {
             commands::friend_remove,
             commands::local_friend_add,
             commands::local_friend_remove,
+            commands::auto_friend_sync_get,
+            commands::auto_friend_sync_set,
             commands::catalog_sources,
             commands::catalog_search,
             commands::installed_content,

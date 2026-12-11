@@ -66,9 +66,17 @@ pub struct Request {
     pub user: String,
 }
 
+/// Public profile as the website shows it: display name and avatar URL.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct PlayerProfile {
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct FriendsData {
     pub me: String,
+    pub profiles: BTreeMap<String, PlayerProfile>,
     pub friends: Vec<String>,
     pub incoming: Vec<Request>,
     pub outgoing: Vec<Request>,
@@ -310,6 +318,47 @@ pub fn parse_presence(rows: &Value, now: i64) -> BTreeMap<String, Presence> {
     map
 }
 
+/// Website-compatible public profiles keyed by lowercase nickname. The avatar
+/// path is a Supabase Storage object path; anything odd is dropped, never fetched.
+pub fn parse_profiles(rows: &[Value], base: &str) -> BTreeMap<String, PlayerProfile> {
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let Some(name) = row.get("username").and_then(Value::as_str) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let display_name = row
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().chars().take(48).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| name.to_owned());
+        let avatar_url = row
+            .get("avatar_path")
+            .and_then(Value::as_str)
+            .filter(|p| {
+                !p.is_empty()
+                    && p.len() <= 256
+                    && !p.starts_with('/')
+                    && !p.contains("..")
+                    && p.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.')
+                    })
+            })
+            .map(|p| format!("{base}/storage/v1/object/public/avatars/{p}"));
+        out.insert(
+            name.to_ascii_lowercase(),
+            PlayerProfile {
+                display_name,
+                avatar_url,
+            },
+        );
+    }
+    out
+}
+
 pub fn parse_friends(rows: &Value, me: &str) -> Vec<String> {
     let me = me.to_lowercase();
     let mut out: Vec<String> = Vec::new();
@@ -439,6 +488,31 @@ mod loadout_tests {
             json!({ "CAPE": 1 })
         );
         assert!(loadout_from_rows(&json!([])).is_none());
+    }
+
+    #[test]
+    fn profiles_follow_the_website_and_reject_unsafe_avatar_paths() {
+        let base = "https://x.supabase.co";
+        let rows = json!([
+            {"username": "Comet", "display_name": "  Зоряний  ", "avatar_path": "u1/avatar.png"},
+            {"username": "plain", "display_name": null, "avatar_path": null},
+            {"username": "evil", "display_name": "", "avatar_path": "../secret.png"},
+            {"username": "odd", "avatar_path": "a b?x=1"},
+            {"username": "", "display_name": "nobody"}
+        ]);
+        let map = parse_profiles(rows.as_array().unwrap(), base);
+        assert_eq!(map.len(), 4);
+        let comet = &map["comet"];
+        assert_eq!(comet.display_name, "Зоряний");
+        assert_eq!(
+            comet.avatar_url.as_deref(),
+            Some("https://x.supabase.co/storage/v1/object/public/avatars/u1/avatar.png")
+        );
+        assert_eq!(map["plain"].display_name, "plain");
+        assert!(map["plain"].avatar_url.is_none());
+        assert_eq!(map["evil"].display_name, "evil");
+        assert!(map["evil"].avatar_url.is_none());
+        assert!(map["odd"].avatar_url.is_none());
     }
 }
 
@@ -681,7 +755,7 @@ impl Social {
         // Same public directory as the website search: `profiles`, never legacy `accounts`
         // (which still lists deleted/old nicknames and exposes private columns).
         let users_q = [
-            ("select", "username".to_string()),
+            ("select", "username,display_name,avatar_path".to_string()),
             ("username", "not.is.null".to_string()),
             ("order", "username.asc".to_string()),
             ("limit", "1000".to_string()),
@@ -709,19 +783,22 @@ impl Social {
             self.presence(),
         );
         let accepted = accepted?;
-        let users = users
+        let rows = users
             .ok()
             .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let users: Vec<String> = rows
             .iter()
             .filter_map(|u| u.get("username").and_then(Value::as_str).map(str::to_owned))
             .filter(|u| !u.is_empty())
             .collect();
+        let profiles = parse_profiles(&rows, &self.base);
         Ok(FriendsData {
             friends: parse_friends(&accepted, &me),
             incoming: parse_requests(&incoming.unwrap_or(Value::Null), "sender"),
             outgoing: parse_requests(&outgoing.unwrap_or(Value::Null), "receiver"),
             users,
+            profiles,
             presence: presence.unwrap_or_default(),
             me,
         })
