@@ -752,6 +752,27 @@ fn latest_client(release: &Release) -> Option<&ReleaseAsset> {
         })
 }
 
+/// Launcher-only releases have no client JAR: fall back to the hashed client
+/// named by the current manifest so a fresh install still works.
+fn manifest_client(manifest: &Manifest) -> Option<&ManifestFile> {
+    manifest
+        .files
+        .iter()
+        .filter(|file| {
+            let name = file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            file.path.starts_with("mods/")
+                && name.starts_with("lunarix-client")
+                && name.ends_with(".jar")
+        })
+        // A newer generation may be bigger, but never pick a stale one by position.
+        .max_by_key(|file| file.size)
+}
+
 async fn latest_release(client: &Client, cancel: &AtomicBool) -> Result<Release> {
     if let Ok(data) = bytes(
         client,
@@ -1505,9 +1526,32 @@ async fn finish_install(
     release: &Release,
     version: &Value,
 ) -> Result<InstallResult> {
-    let client_asset =
-        latest_client(release).context("Latest release has no Lunarix client JAR")?;
-    let client_path = format!("mods/{}", client_asset.name);
+    // The launcher is published from this repo too, so "latest" can be a launcher-only
+    // release. Fall back to the client JAR named (and hashed) by the current manifest.
+    let (client_spec, client_name) = match latest_client(release) {
+        Some(asset) => (
+            release_spec(asset, format!("mods/{}", asset.name), manifest)?,
+            asset.name.clone(),
+        ),
+        None => {
+            let file = manifest_client(manifest).context(
+                "Останній реліз не містить JAR клієнта, а в маніфесті немає файлу клієнта. \
+                     Опублікуй Lunarix-Client JAR у релізі.",
+            )?;
+            emit(
+                &installer.report,
+                "warning",
+                "Останній GitHub-реліз не містить JAR клієнта: використано клієнт з маніфесту (перевірка SHA-1).",
+                96.0,
+                0,
+                0,
+            );
+            (
+                FileSpec::from(file),
+                file.path.rsplit('/').next().unwrap_or_default().to_owned(),
+            )
+        }
+    };
     let v_json = format!("versions/{VERSION_NAME}/{VERSION_NAME}.json");
     let v_jar = format!("versions/{VERSION_NAME}/{VERSION_NAME}.jar");
     let natives = format!("versions/{VERSION_NAME}/natives");
@@ -1518,7 +1562,7 @@ async fn finish_install(
         .filter(|f| {
             f.path != v_json
                 && f.path != v_jar
-                && f.path != client_path
+                && f.path != client_spec.path
                 && f.path != format!("mods/{FABRIC_API_JAR}")
                 && f.path != format!("mods/{SODIUM_JAR}")
                 && !(f.path.starts_with("mods/")
@@ -1600,7 +1644,6 @@ async fn finish_install(
     game_assets(installer, version).await?;
     // Commit the core mod LAST: cancellation/failure in dependency/asset preparation
     // must never leave two Lunarix mod IDs in mods/.
-    let client_spec = release_spec(client_asset, client_path, manifest)?;
     if manifest
         .files
         .iter()
@@ -1621,7 +1664,7 @@ async fn finish_install(
     installer.ensure(&client_spec, "client", 96.0, 99.5).await?;
     // This short commit tail is deliberately non-cancellable. A late cancellation
     // counts as success, rather than leaving the verified new client beside the old.
-    cleanup_stale(&installer.root, &client_asset.name, &AtomicBool::new(false))?;
+    cleanup_stale(&installer.root, &client_name, &AtomicBool::new(false))?;
     emit(
         &installer.report,
         "complete",
@@ -2478,6 +2521,27 @@ mod tests {
             {"name":"Lunarix-second.jar","url":"https://github.com/b"}]}))
         .unwrap();
         assert_eq!(latest_client(&release).unwrap().name, "Lunarix-first.jar");
+    }
+
+    #[test]
+    fn launcher_only_release_falls_back_to_the_manifest_client() {
+        let release: Release = serde_json::from_value(json!({"tag_name":"v2.3.3","assets":[
+            {"name":"Lunarix.Launcher.exe","url":"https://github.com/exe"}]}))
+        .unwrap();
+        assert!(latest_client(&release).is_none());
+        let manifest: Manifest = serde_json::from_value(json!({
+            "client_version":"2","minecraft_version":MC_VERSION,"fabric_loader":"0.20.1",
+            "files":[
+                {"path":"mods/Lunarix-Client-v1.2.1.jar","size":10,"url":"https://github.com/old"},
+                {"path":"mods/Lunarix-Client-v1.3.jar","size":20,"url":"https://github.com/new"},
+                {"path":"mods/other.jar","size":99,"url":"https://github.com/other"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            manifest_client(&manifest).unwrap().path,
+            "mods/Lunarix-Client-v1.3.jar"
+        );
     }
 
     #[tokio::test]

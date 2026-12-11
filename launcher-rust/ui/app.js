@@ -6,7 +6,7 @@
   const settingsForm = $("settings-form");
   const authForm = $("auth-form");
   const state = {
-    bridge: false, busy: "initializing", running: false, installing: false,
+    bridge: false, busy: "initializing", running: false, stopping: false, installing: false,
     cancelRequested: false, account: null, subscription: null, settings: null,
     client: { installed: false, version: null }, clientKnown: false, clientUpdate: null,
     manifest: null, authMode: "login", logs: [], dirty: false, unlisten: []
@@ -41,6 +41,9 @@
     if (/network|connect|timeout|fetch|dns|мереж/i.test(value)) return "Не вдалося з’єднатися із сервером. Перевір інтернет і повтори дію.";
     if (/java/i.test(value)) return "Не вдалося запустити Java. Перевір шлях у налаштуваннях.";
     if (/space|disk|permission|access.denied/i.test(value)) return "Перевір вільне місце й доступ до папки гри.";
+    // Installer errors keep the failing path in the cause chain; show it without URLs.
+    const installing = value.match(/installing\s+([^:\n]{1,120})/i);
+    if (installing) return `Не вдалося завантажити файл клієнта: ${redact(installing[1]).trim()}. Деталі — у журналі роботи.`;
     if (/manifest|маніфест|release|sha|hash|version/i.test(value)) return "Не вдалося отримати дані про оновлення. Гра працює, спробуй «Оновити стан» пізніше.";
     return "Не вдалося виконати дію. Перевір з’єднання й налаштування та спробуй ще раз.";
   }
@@ -125,15 +128,19 @@
     text("client-description", state.running ? "Гарної гри! Лаунчер дочекається завершення сесії." : state.client.installed ? `Встановлена версія: ${scalar(state.client.version)}. Можна починати.` : "Лаунчер завантажить необхідні файли у папку гри.");
     // Manifest client_version is not the GitHub release tag. Never compare them.
     const update = state.clientKnown && state.client.installed && state.clientUpdate?.available === true ? state.clientUpdate : null;
-    const playLabel = state.running ? "Гра запущена" : state.busy === "launch" ? "Запускаємо…" : state.installing ? "Встановлення…" : !state.clientKnown ? "Перевір стан клієнта" : update ? "Оновити й грати" : state.client.installed ? "Грати" : "Встановити клієнт";
+    const playLabel = state.running ? state.stopping ? "Закриваємо гру…" : "Закрити гру" : state.busy === "launch" ? "Запускаємо…" : state.installing ? "Встановлення…" : !state.clientKnown ? "Перевір стан клієнта" : update ? "Оновити й грати" : state.client.installed ? "Грати" : "Встановити клієнт";
     text("play-label", playLabel);
-    $("update-button").hidden = !update;
+    $("play-button").classList.toggle("stop-button", state.running);
+    $("play-button").title = state.running ? "Надіслати грі запит на закриття" : "";
+    $("play-button").setAttribute("aria-label", playLabel);
+    $("play-button").firstElementChild.firstElementChild.setAttribute("d", state.running ? "M7 7h10v10H7z" : "m9 5 11 7-11 7V5Z");
+    $("update-button").hidden = !update || state.running;
     $("update-button").disabled = disabled || !active || state.dirty;
     if (update) {
       text("update-label", `Оновити до ${scalar(update.version, "нової версії")}`);
       $("update-button").title = `Доступне оновлення клієнта: ${scalar(update.version)}`;
     }
-    $("play-button").disabled = disabled || !active || !state.clientKnown || state.dirty;
+    $("play-button").disabled = state.running ? state.stopping : disabled || !active || !state.clientKnown || state.dirty;
     text("launch-hint", banned() ? banText() : needsSecondFactor() ? "Підтвердь вхід кодом двофакторного захисту у вкладці «Акаунт»." : state.dirty ? "Спочатку збережи зміни у налаштуваннях." : active ? update ? `Доступне оновлення клієнта ${scalar(update.version)}. Онови, щоб грати на актуальній версії.` : state.settings ? `Гравець: ${scalar(state.settings.username)} · ${scalar(state.settings.ram_gb)} ГБ RAM` : "Перевір налаштування перед запуском." : "Для встановлення й запуску потрібна активна підписка.");
     text("access-title", banned() ? "Акаунт заблоковано" : !state.account ? "Увійди в акаунт" : active ? "Підписка активна" : "Доступ не підтверджено");
     text("access-description", banned() ? banText() : !state.account ? "Перевір підписку, щоб встановити клієнт і почати гру." : active ? "Встановлення та запуск клієнта доступні." : "Онови стан підписки у своєму акаунті.");
@@ -307,12 +314,10 @@
         if (cancelled) return;
       }
       if (launchAfter) {
-        state.running = true;
-        render();
         text("progress-message", "Гру запущено. Чекаємо завершення сесії.");
         log("Запускаємо гру.");
         try { await invoke("launch_game"); log("Ігрову сесію завершено."); text("progress-message", "Гру закрито. До нової сесії!"); }
-        finally { state.running = false; }
+        finally { state.running = false; state.stopping = false; }
       } else {
         notify("Клієнт встановлено. Можна починати гру.", true);
       }
@@ -359,7 +364,23 @@
   document.querySelectorAll("[data-auth-mode]").forEach((el) => el.addEventListener("click", () => { if (!locked()) setMode(el.dataset.authMode); }));
   $("dismiss-notice").addEventListener("click", () => { $("notice").hidden = true; });
   $("clear-log").addEventListener("click", () => { state.logs = []; text("log-output", "Журнал очищено."); text("log-count", 0); for (const extension of extensions) extension.logged?.(state.logs); });
-  $("play-button").addEventListener("click", () => play());
+  async function stopGame() {
+    if (!state.running || state.stopping) return;
+    state.stopping = true;
+    render();
+    text("progress-message", "Закриваємо гру…");
+    try {
+      await invoke("stop_game");
+      log("Надіслано запит на закриття гри. Чекаємо виходу.");
+    } catch (error) {
+      log(`Не вдалося закрити гру: ${errorText(error)}`);
+      notify("Не вдалося закрити гру. Закрий її вручну або спробуй ще раз.");
+    } finally {
+      state.stopping = false;
+      render();
+    }
+  }
+  $("play-button").addEventListener("click", () => { if (state.running) stopGame(); else play(); });
   $("update-button").addEventListener("click", () => play(true));
   $("open-folder").addEventListener("click", () => operation("folder", () => invoke("open_game_folder")));
   $("refresh-client").addEventListener("click", () => operation("refresh", async () => {
@@ -492,7 +513,11 @@
       }),
       window.__TAURI__.event.listen("launcher-log", ({ payload }) => { if (typeof payload === "string") log(payload); }),
       window.__TAURI__.event.listen("game-state", ({ payload }) => {
-        if (payload && typeof payload.running === "boolean") { state.running = payload.running; render(); }
+        if (payload && typeof payload.running === "boolean") {
+          state.running = payload.running;
+          if (!state.running) state.stopping = false;
+          render();
+        }
       })
     ]);
     for (const result of listeners) if (result.status === "fulfilled") state.unlisten.push(result.value);

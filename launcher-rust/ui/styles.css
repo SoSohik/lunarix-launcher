@@ -101,6 +101,8 @@ main{display:flex;flex-direction:column;flex:1;min-width:0;position:relative;iso
 .launch-row{display:flex;gap:10px;margin-top:22px}
 .play-button{flex:1;height:56px;font-size:16px}
 .play-button svg{fill:currentColor;stroke:none;width:18px}
+.play-button.stop-button{background:#FF6B7F26;color:var(--err)}
+.play-button.stop-button:hover:not(:disabled){background:#FF6B7F40;box-shadow:none}
 .update-button{flex:1;height:56px;font-size:16px;background:var(--surface-3);color:var(--text)}
 .update-button:hover:not(:disabled){background:var(--lilac);color:var(--lime-ink)}
 .update-button svg{width:18px}

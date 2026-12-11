@@ -507,13 +507,13 @@ async fn fake_java_probes_streams_and_cancel_does_not_kill_running_game() {
         }
         output.lock().unwrap().push(line);
     });
-    run_plan(&plan, log, &cancel).await.unwrap();
+    run_plan(&plan, log, &cancel, |_| {}).await.unwrap();
     let text = lines.lock().unwrap().join("\n");
     assert!(text.contains("game stdout") && text.contains("game stderr"));
     assert!(root.join("marker").exists());
     assert!(cancel.load(Ordering::Relaxed));
     let log: Log = Arc::new(|_| {});
-    assert!(run_plan(&plan, log, &cancel).await.is_err());
+    assert!(run_plan(&plan, log, &cancel, |_| {}).await.is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -541,6 +541,7 @@ async fn full_launch_uses_self_contained_paths_without_network_and_reports_exit_
         cfg.clone(),
         Arc::new(|_| {}),
         Arc::new(AtomicBool::new(false)),
+        |_| {},
     )
     .await
     .unwrap();
@@ -557,10 +558,58 @@ async fn full_launch_uses_self_contained_paths_without_network_and_reports_exit_
     .unwrap();
     plan.java_path = "/bin/sh".to_owned();
     plan.args = vec!["-c".to_owned(), "echo crash >&2; exit 7".to_owned()];
-    let error = run_plan(&plan, Arc::new(|_| {}), &AtomicBool::new(false))
+    let error = run_plan(&plan, Arc::new(|_| {}), &AtomicBool::new(false), |_| {})
         .await
         .unwrap_err();
     assert!(error.to_string().contains("unsuccessfully"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_request_closes_the_running_game_and_reports_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary();
+    let java = root.join("java");
+    fs::write(
+        &java,
+        "#!/bin/sh\nif [ \"$1\" = '-XshowSettings:properties' ]; then\n echo 'java.specification.version = 21' >&2\n echo 'sun.arch.data.model = 64' >&2\n exit 0\nfi\nexec sleep 30\n",
+    )
+    .unwrap();
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut plan = build_launch_plan(
+        &settings(&root),
+        &json!({}),
+        &root,
+        &root.join("c.jar"),
+        &platform("linux"),
+    )
+    .unwrap();
+    plan.java_path = java.to_string_lossy().into_owned();
+    let stop = Arc::new(Mutex::new(None));
+    let captured = stop.clone();
+    let running = tokio::spawn(async move {
+        run_plan(&plan, Arc::new(|_| {}), &AtomicBool::new(false), |sender| {
+            if let Some(sender) = sender {
+                *captured.lock().unwrap() = Some(sender);
+            }
+        })
+        .await
+    });
+    // The sender appears as soon as the game process is alive.
+    while stop.lock().unwrap().is_none() {
+        tokio::task::yield_now().await;
+    }
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    stop.lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send(reply)
+        .await
+        .unwrap();
+    assert!(answer.await.unwrap().is_ok());
+    running.await.unwrap().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -618,7 +667,12 @@ async fn inherited_version_without_own_jar_uses_base_version_jar() {
     fs::write(root.join("assets/indexes/29.json"), r#"{"objects":{}}"#).unwrap();
     let mut cfg = settings(&root);
     cfg.java_path = java.to_string_lossy().into_owned();
-    let future = launch(cfg, Arc::new(|_| {}), Arc::new(AtomicBool::new(false)));
+    let future = launch(
+        cfg,
+        Arc::new(|_| {}),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    );
     fn assert_send<T: Send>(value: T) -> T {
         value
     }

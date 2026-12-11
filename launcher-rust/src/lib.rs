@@ -29,6 +29,7 @@ struct AppState {
     data_dir: PathBuf,
     operation: AtomicU8,
     cancelled: Arc<AtomicBool>,
+    game: Mutex<Option<launcher::StopGame>>,
 }
 
 /// The Rust boundary, not button state, serializes protected side effects.
@@ -246,7 +247,7 @@ async fn install_client(
         report,
     )
     .await
-    .map_err(error)?;
+    .map_err(install_error)?;
     config::atomic_write(
         &std::path::Path::new(&settings.game_dir).join(".lunarix-install.json"),
         &serde_json::to_vec(
@@ -254,8 +255,19 @@ async fn install_client(
         )
         .map_err(|_| "Не вдалося зберегти стан встановлення")?,
     )
-    .map_err(error)?;
+    .map_err(|err| {
+        format!(
+            "Не вдалося записати стан встановлення: {}",
+            install_error(err)
+        )
+    })?;
     Ok(result)
+}
+
+fn install_error(err: anyhow::Error) -> String {
+    // Keep the full cause chain: "Installing mods/x.jar: HTTP status 404" tells
+    // which file failed, unlike a bare "error sending request".
+    format!("{err:#}")
 }
 
 #[derive(Clone, Serialize)]
@@ -314,15 +326,33 @@ async fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         let _ = logs.emit("launcher-log", line);
     });
     let presence = commands::start_presence(&state, state.auth.signed_in_username().await.ok());
-    let _ = app.emit("game-state", GameState { running: true });
-    let result = launcher::launch(settings, log, state.cancelled.clone())
-        .await
-        .map_err(error);
+    let result = launcher::launch(settings, log, state.cancelled.clone(), |stop| {
+        let running = stop.is_some();
+        if let Ok(mut game) = state.game.lock() {
+            *game = stop;
+            let _ = app.emit("game-state", GameState { running });
+        }
+    })
+    .await
+    .map_err(error);
     if let Some(flag) = presence {
         flag.store(false, Ordering::Release);
     }
-    let _ = app.emit("game-state", GameState { running: false });
     result
+}
+
+#[tauri::command]
+async fn stop_game(state: State<'_, AppState>) -> Result<(), String> {
+    let stop = state.game.lock().ok().and_then(|game| game.clone());
+    let Some(stop) = stop else { return Ok(()) };
+    let (reply, result) = tokio::sync::oneshot::channel();
+    match stop.try_send(reply) {
+        Ok(()) => result.await.unwrap_or(Ok(())), // Game exited while the request was queued.
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => Ok(()),
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            Err("Запит на закриття вже надіслано".into())
+        }
+    }
 }
 
 #[tauri::command]
@@ -480,6 +510,7 @@ pub fn run() {
                 data_dir,
                 operation: AtomicU8::new(0),
                 cancelled: Arc::new(AtomicBool::new(false)),
+                game: Mutex::new(None),
             });
             Ok(())
         })
@@ -503,6 +534,7 @@ pub fn run() {
             fetch_manifest,
             install_client,
             launch_game,
+            stop_game,
             get_settings,
             save_settings,
             cancel,
