@@ -25,6 +25,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
+    sync::{mpsc, oneshot},
 };
 
 pub const MC_VERSION: &str = "1.21.11";
@@ -34,6 +35,7 @@ const MAIN_CLASS: &str = "net.fabricmc.loader.impl.launch.knot.KnotClient";
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 type Log = Arc<dyn Fn(String) + Send + Sync>;
 type Cancel = Arc<AtomicBool>;
+pub(crate) type StopGame = mpsc::Sender<oneshot::Sender<Result<(), String>>>;
 
 /// Explicit host information makes metadata/rules tests independent of the test OS.
 #[derive(Clone, Debug)]
@@ -1412,7 +1414,12 @@ async fn pipe_log(mut pipe: impl AsyncRead + Unpin, prefix: &str, log: Log) -> R
     Ok(())
 }
 
-async fn run_plan(plan: &LaunchPlan, log: Log, cancel: &AtomicBool) -> Result<()> {
+async fn run_plan(
+    plan: &LaunchPlan,
+    log: Log,
+    cancel: &AtomicBool,
+    mut game_changed: impl FnMut(Option<StopGame>),
+) -> Result<()> {
     cancelled(cancel)?;
     let mut command = Command::new(&plan.java_path);
     command
@@ -1430,15 +1437,42 @@ async fn run_plan(plan: &LaunchPlan, log: Log, cancel: &AtomicBool) -> Result<()
         "[✓] Процес запущено (PID: {})",
         child.id().unwrap_or(0)
     ));
+    let pid = child.id();
     let stdout = child.stdout.take().context("Missing game stdout")?;
     let stderr = child.stderr.take().context("Missing game stderr")?;
-    // No kill_on_drop and no cancel select here: a running game belongs to the user.
+    let (stop, mut requests) = mpsc::channel::<oneshot::Sender<Result<(), String>>>(1);
+    game_changed(Some(stop));
+    // Dropping the launcher or cancelling preparation must not kill the game.
+    let wait = async {
+        let mut stopped = false;
+        let status = loop {
+            tokio::select! {
+                biased;
+                status = child.wait() => break status,
+                Some(reply) = requests.recv(), if !stopped => {
+                    let result = match pid {
+                        Some(pid) => request_close(pid),
+                        None => Err("Невідомий PID гри".to_owned()),
+                    };
+                    stopped = result.is_ok();
+                    let _ = reply.send(result);
+                }
+            }
+        };
+        drop(requests);
+        game_changed(None);
+        status.map(|status| (status, stopped))
+    };
     let (status, out, err) = tokio::join!(
-        child.wait(),
+        wait,
         pipe_log(stdout, "[Гра] ", log.clone()),
         pipe_log(stderr, "[Гра:stderr] ", log.clone())
     );
-    let status = status.context("Cannot wait for Minecraft")?;
+    let (status, stopped) = status.context("Cannot wait for Minecraft")?;
+    if stopped {
+        log("[*] Гру закрито з лаунчера".into());
+        return Ok(());
+    }
     out?;
     err?;
     log(format!(
@@ -1455,10 +1489,71 @@ async fn run_plan(plan: &LaunchPlan, log: Log, cancel: &AtomicBool) -> Result<()
     Ok(())
 }
 
+/// Post WM_CLOSE to the game's own top-level window. Minecraft then saves the
+/// world and runs shutdown hooks; forcing the process would risk the save.
+#[cfg(windows)]
+fn request_close(pid: u32) -> Result<(), String> {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    static FOUND: AtomicBool = AtomicBool::new(false);
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(callback: extern "system" fn(Handle, isize) -> i32, param: isize) -> i32;
+        fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
+        fn IsWindowVisible(window: Handle) -> i32;
+        fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+    extern "system" fn find(window: Handle, param: isize) -> i32 {
+        let mut owner = 0;
+        // SAFETY: EnumWindows passes a valid HWND; owner is a live local.
+        unsafe { GetWindowThreadProcessId(window, &mut owner) };
+        if owner != param as u32 {
+            return 1;
+        }
+        // Skip hidden helper windows (tooltips, message-only) and only close the real game window.
+        if unsafe { IsWindowVisible(window) } == 0 {
+            return 1;
+        }
+        // SAFETY: valid HWND from the enumeration callback.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        FOUND.store(true, Ordering::Relaxed);
+        0
+    }
+    FOUND.store(false, Ordering::Relaxed);
+    // SAFETY: callback matches the WNDENUMPROC signature and posts only WM_CLOSE.
+    unsafe { EnumWindows(find, pid as isize) };
+    if !FOUND.load(Ordering::Relaxed) {
+        return Err("Не знайдено вікно гри для закриття".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn request_close(pid: u32) -> Result<(), String> {
+    let status = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "Не вдалося надіслати запит на закриття".to_owned())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Гра не прийняла запит на закриття".to_owned())
+    }
+}
+
 /// Prepare dependencies and launch Fabric/KnotClient, waiting for game exit.
 /// Caller enforces subscription; this module performs no live auth/presence.
 /// Cancellation is preparation-only and is checked again immediately at spawn.
-pub async fn launch(mut settings: Settings, log: Log, cancel: Cancel) -> Result<()> {
+pub(crate) async fn launch(
+    mut settings: Settings,
+    log: Log,
+    cancel: Cancel,
+    game_changed: impl FnMut(Option<StopGame>),
+) -> Result<()> {
     cancelled(&cancel)?;
     ensure!(
         !settings.game_dir.trim().is_empty(),
@@ -1550,7 +1645,7 @@ pub async fn launch(mut settings: Settings, log: Log, cancel: Cancel) -> Result<
         "[*] Запуск гри (RAM: {} GB)",
         settings.ram_gb.max(1)
     ));
-    run_plan(&plan, log, &cancel).await
+    run_plan(&plan, log, &cancel, game_changed).await
 }
 
 #[cfg(test)]
