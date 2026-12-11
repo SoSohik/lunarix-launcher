@@ -97,6 +97,7 @@ jobs:
           SIZE:   ${{ steps.exe.outputs.size }}
           SHA1:   ${{ steps.exe.outputs.sha1 }}
           SHA256: ${{ steps.exe.outputs.sha256 }}
+          PYTHONIOENCODING: utf-8
         run: |
           git clone "https://x-access-token:${GH_TOKEN}@github.com/SoSohik/lunarix-client.git" client
           cd client
@@ -117,7 +118,7 @@ jobs:
           })
           out = json.dumps(m, ensure_ascii=False, indent=2) + "\n"
           open("manifest.json", "wb").write((codecs.BOM_UTF8 if bom else b"") + out.encode("utf-8"))
-          print("manifest updated → launcher", v)
+          print("manifest updated: launcher", v)
           EOF
           git config user.name  "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
